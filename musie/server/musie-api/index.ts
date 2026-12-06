@@ -3,7 +3,7 @@
 // scorecards in the `musie` schema.
 //
 // Secrets (Supabase Edge Function secrets): OPENAI_API_KEY, YOUTUBE_API_KEY.
-// Optional: OPENAI_MODEL (default gpt-5-mini), OPENAI_REASONING_EFFORT (default low; "none" to omit).
+// Optional: OPENAI_MODEL (default gpt-5-mini), OPENAI_REASONING_EFFORT (default minimal; "none" to omit).
 // SUPABASE_DB_URL is provided by the Supabase runtime.
 //
 // Every request except /health and /register carries the device token from /register in
@@ -60,10 +60,10 @@ async function authenticate(req: Request): Promise<string> {
 
 // ---------- OpenAI ----------
 
-async function openai(system: string, user: unknown, schema: Record<string, unknown>): Promise<unknown> {
+async function openai(system: string, user: unknown, schema: Record<string, unknown>, timeoutMs = 30_000): Promise<unknown> {
   const key = Deno.env.get("OPENAI_API_KEY");
   if (!key) throw new HttpError(503, "Mood search is not configured on the server yet (missing OpenAI key).");
-  const effort = Deno.env.get("OPENAI_REASONING_EFFORT") ?? "low";
+  const effort = Deno.env.get("OPENAI_REASONING_EFFORT") ?? "minimal";
   const request: Record<string, unknown> = {
     model: Deno.env.get("OPENAI_MODEL") ?? "gpt-5-mini",
     messages: [
@@ -74,12 +74,18 @@ async function openai(system: string, user: unknown, schema: Record<string, unkn
     max_completion_tokens: 6000,
   };
   if (effort !== "none") request.reasoning_effort = effort;
-  const res = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify(request),
-    signal: AbortSignal.timeout(40_000),
-  });
+  let res: Response;
+  try {
+    res = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify(request),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    console.error("openai fetch", e);
+    throw new HttpError(504, "The AI took too long to answer. Please try again.");
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     console.error("openai error", res.status, data?.error?.message);
@@ -100,7 +106,13 @@ async function youtube(path: string, params: Record<string, string>): Promise<Re
   const url = new URL(`https://www.googleapis.com/youtube/v3/${path}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   url.searchParams.set("key", key);
-  const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  let res: Response;
+  try {
+    res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  } catch (e) {
+    console.error("youtube fetch", e);
+    throw new HttpError(504, "YouTube took too long to answer. Please try again.");
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const reason = data?.error?.errors?.[0]?.reason ?? "";
@@ -183,7 +195,7 @@ async function moodSearch(deviceId: string, mood: string, exclude: string[], rou
     mood,
   );
   const lists = await Promise.all(plan.queries.map((q) => searchYouTube(q)));
-  const candidates = mergeCandidates(lists, new Set(exclude), 24);
+  const candidates = mergeCandidates(lists, new Set(exclude), 18);
   if (candidates.length === 0) return { plan, picks: [] };
 
   const raw = await openai(
@@ -191,9 +203,10 @@ async function moodSearch(deviceId: string, mood: string, exclude: string[], rou
     {
       request: mood,
       intendedSound: plan.interpretation,
-      videos: candidates.map((c) => ({ videoId: c.videoId, title: c.title, channel: c.channel, minutes: c.durationSeconds ? Math.round(c.durationSeconds / 6) / 10 : null, description: c.description })),
+      videos: candidates.map((c) => ({ videoId: c.videoId, title: c.title, channel: c.channel, minutes: c.durationSeconds ? Math.round(c.durationSeconds / 6) / 10 : null, description: c.description.slice(0, 80) })),
     },
     SCORE_SCHEMA,
+    55_000,
   );
   const scores: Score[] = sanitizeScores(raw, candidates);
   await saveTracks(candidates);
