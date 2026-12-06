@@ -109,7 +109,7 @@ actor HTTPMusieAPI: MusieAPI {
     func makeRequest(_ method: String, _ path: String, body: [String: Any]?, token: String?) throws -> URLRequest {
         var request = URLRequest(url: baseURL.appendingPathComponent(String(path.dropFirst())))
         request.httpMethod = method
-        request.timeoutInterval = 60
+        request.timeoutInterval = 100
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token { request.setValue(token, forHTTPHeaderField: "X-Musie-Token") }
         if let body {
