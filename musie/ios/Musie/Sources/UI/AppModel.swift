@@ -360,6 +360,11 @@ final class AppModel: ObservableObject {
                     self.settings.cycleThreshold()
                     self.objectWillChange.send()
                 },
+                Row(id: "theme", title: "Theme", subtitle: "Press to cycle the body colour", trailing: .text(settings.theme.name)) { [weak self] in
+                    guard let self else { return }
+                    self.settings.cycleTheme()
+                    self.objectWillChange.send()
+                },
                 Row(id: "haptics", title: "Wheel Haptics", trailing: .text(settings.haptics ? "On" : "Off")) { [weak self] in
                     guard let self else { return }
                     self.settings.haptics.toggle()

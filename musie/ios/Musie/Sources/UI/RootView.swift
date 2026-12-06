@@ -29,8 +29,9 @@ struct RootView: View {
             .frame(width: width, height: geo.size.height)
         }
         .background(
-            LinearGradient(colors: [Theme.bodyTop, Theme.bodyBottom], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: Theme.bodyGradient(model.settings.theme), startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
+                .animation(.easeInOut(duration: 0.35), value: model.settings.theme)
         )
         .ignoresSafeArea(.keyboard)
     }

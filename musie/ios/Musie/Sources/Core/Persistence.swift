@@ -84,6 +84,28 @@ final class LocalStore {
     }
 }
 
+/// The player body's backdrop. Classic is the original porcelain; the rest are bright neon gradients.
+enum BodyTheme: String, CaseIterable, Codable {
+    case classic, lime, electric, hotPink, tangerine, ultraviolet, sunshine
+
+    var name: String {
+        switch self {
+        case .classic: return "Classic"
+        case .lime: return "Lime"
+        case .electric: return "Electric Blue"
+        case .hotPink: return "Hot Pink"
+        case .tangerine: return "Tangerine"
+        case .ultraviolet: return "Ultraviolet"
+        case .sunshine: return "Sunshine"
+        }
+    }
+
+    var next: BodyTheme {
+        let all = Self.allCases
+        return all[(all.firstIndex(of: self)! + 1) % all.count]
+    }
+}
+
 /// User preferences, persisted in UserDefaults.
 final class Settings: ObservableObject {
     static let thresholdChoices = [50, 60, 70, 80, 90]
@@ -93,12 +115,14 @@ final class Settings: ObservableObject {
     @Published var autoplay: Bool { didSet { defaults.set(autoplay, forKey: "autoplay") } }
     @Published var threshold: Int { didSet { defaults.set(threshold, forKey: "threshold") } }
     @Published var haptics: Bool { didSet { defaults.set(haptics, forKey: "haptics") } }
+    @Published var theme: BodyTheme { didSet { defaults.set(theme.rawValue, forKey: "theme") } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         autoplay = defaults.object(forKey: "autoplay") as? Bool ?? true
         threshold = defaults.object(forKey: "threshold") as? Int ?? 60
         haptics = defaults.object(forKey: "haptics") as? Bool ?? true
+        theme = (defaults.string(forKey: "theme")).flatMap(BodyTheme.init(rawValue:)) ?? .classic
     }
 
     /// Cycles 50 → 60 → … → 90 → 50.
@@ -106,5 +130,10 @@ final class Settings: ObservableObject {
         let choices = Self.thresholdChoices
         let i = choices.firstIndex(of: threshold) ?? 0
         threshold = choices[(i + 1) % choices.count]
+    }
+
+    /// Cycles Classic → Lime → … → Sunshine → Classic.
+    func cycleTheme() {
+        theme = theme.next
     }
 }

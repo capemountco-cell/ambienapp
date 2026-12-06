@@ -244,6 +244,19 @@ final class PersistenceTests: XCTestCase {
         XCTAssertEqual(settings.threshold, 50)
         XCTAssertEqual(Settings(defaults: defaults).threshold, 50)
     }
+
+    func testThemeDefaultsCyclesAndPersists() {
+        let defaults = UserDefaults(suiteName: "musie-tests-\(UUID().uuidString)")!
+        let settings = Settings(defaults: defaults)
+        XCTAssertEqual(settings.theme, .classic)
+        XCTAssertEqual(BodyTheme.allCases.count, 7)
+        settings.cycleTheme()
+        XCTAssertEqual(settings.theme, .lime)
+        XCTAssertEqual(Settings(defaults: defaults).theme, .lime)
+        settings.theme = .sunshine
+        settings.cycleTheme()
+        XCTAssertEqual(settings.theme, .classic)
+    }
 }
 
 // MARK: Navigation
