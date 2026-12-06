@@ -78,7 +78,9 @@ final class WheelMathTests: XCTestCase {
         XCTAssertEqual(acc.add(10), 1)
         XCTAssertEqual(acc.residual, 2, accuracy: 0.001)
         XCTAssertEqual(acc.add(-40), -2)
-        XCTAssertEqual(acc.add(54), 3)
+        XCTAssertEqual(acc.residual, -2, accuracy: 0.001)
+        XCTAssertEqual(acc.add(56), 3)
+        XCTAssertEqual(acc.residual, 0, accuracy: 0.001)
         acc.reset()
         XCTAssertEqual(acc.residual, 0)
     }
