@@ -296,15 +296,8 @@ struct NowPlayingDetail: View {
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 0)
-                        if let score = pick.score { ScoreBadge(score: score) }
                     }
                     ProgressBar(current: player.currentTime, duration: player.duration)
-                    if let s = pick.scorecard, let reason = s.reasons.first {
-                        Label(reason, systemImage: "sparkles")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.rowText)
-                            .lineLimit(2)
-                    }
                     if let next = player.upNext {
                         HStack(spacing: 6) {
                             Text("Up next")
@@ -315,7 +308,6 @@ struct NowPlayingDetail: View {
                                 .foregroundStyle(Theme.rowText)
                                 .lineLimit(1)
                             Spacer(minLength: 0)
-                            if let s = next.score { ScoreBadge(score: s) }
                         }
                     } else if player.isRefilling {
                         Text("Finding the next pick…").font(.system(size: 12)).foregroundStyle(Theme.rowSubtext)
@@ -339,7 +331,7 @@ struct NowPlayingDetail: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Opens this song in the YouTube app at the same moment")
-                    Text("Scroll the wheel to scrub · centre for the scorecard")
+                    Text("Scroll the wheel to scrub · centre for song info")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.rowSubtext)
                 }
@@ -394,21 +386,17 @@ struct ScorecardHeader: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ZStack {
-                Circle().stroke(Theme.divider, lineWidth: 6)
-                Circle()
-                    .trim(from: 0, to: CGFloat(pick.score ?? 0) / 100)
-                    .stroke(Theme.scoreColor(pick.score ?? 0), style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Text(pick.score.map { "\($0)" } ?? "–")
-                    .font(.system(size: 20, weight: .heavy, design: .rounded))
-                    .foregroundStyle(Theme.rowText)
-            }
-            .frame(width: 58, height: 58)
+            Image(systemName: "music.note")
+                .font(.system(size: 22, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 52, height: 52)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.selectionGradient))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(pick.score.map(Format.verdict) ?? "Unscored")
+                Text(pick.track.channel)
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(Theme.scoreColor(pick.score ?? 0))
+                    .foregroundStyle(Theme.selectionBottom)
+                    .lineLimit(1)
                 Text(pick.track.title)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.rowText)
