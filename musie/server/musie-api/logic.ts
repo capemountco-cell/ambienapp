@@ -28,11 +28,14 @@ export class HttpError extends Error {
 
 /** Collapses whitespace, strips control characters and caps the length of user text. */
 export function cleanText(value: unknown, max: number): string {
-  return String(value ?? "")
+  const text = String(value ?? "")
     .replace(/[\u0000-\u001f\u007f]/g, " ")
+    // Drop lone UTF-16 surrogates: Postgres rejects them in JSON ("Unicode low surrogate must follow a high surrogate").
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, max);
+    .trim();
+  // Cut by code points, never through the middle of an emoji.
+  return Array.from(text).slice(0, max).join("");
 }
 
 /** YouTube durations look like PT1H2M3S. Returns seconds, or null when unreadable. */
@@ -206,3 +209,115 @@ export const SCORE_PROMPT = `You rate how well each YouTube video fits a listene
 Score 0-100: 90+ is a perfect fit for the mood and is a real song or music video; 60-89 fits well; 30-59 is loosely related; below 30 does not fit, is not music, is a reaction, tutorial, karaoke, podcast, compilation, or is a cover when an original fits better.
 For every video give 2 short reasons (at most 12 words each) that a listener would find useful, naming the mood qualities (tempo, instruments, lyrics theme, era), and 1 to 3 lower-case tags.
 Return one entry per video id given, using the exact ids.`;
+
+
+// ---------- Song search relevance ----------
+
+const STOPWORDS = new Set(["the", "a", "an", "by", "ft", "feat", "featuring", "and", "song", "songs", "music", "official", "video", "audio", "lyrics", "lyric", "new"]);
+
+/** Lowercase, accent-free words, for comparing a search with a video's title and channel. */
+export function words(text: string): string[] {
+  return text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(" ")
+    .filter((w) => w.length > 0);
+}
+
+export function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let last = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, last + (a[i - 1] === b[j - 1] ? 0 : 1));
+      last = tmp;
+    }
+  }
+  return prev[b.length];
+}
+
+/** How well one typed word matches one word of a title: 1 exact, 0.9 a prefix of it, fuzzy for typos. */
+function wordMatch(typed: string, word: string, isLast: boolean): number {
+  if (typed === word) return 1;
+  if (isLast && typed.length >= 2 && word.startsWith(typed)) return 0.9;
+  if (typed.length >= 4 && word.includes(typed)) return 0.85;
+  if (typed.length < 3) return 0;
+  const ratio = 1 - levenshtein(typed, word) / Math.max(typed.length, word.length);
+  return ratio >= 0.6 ? ratio : 0;
+}
+
+const PENALTIES: Array<{ pattern: RegExp; points: number; reason: string; tag: string }> = [
+  { pattern: /\breact(ion|s|ing)?\b/, points: 45, reason: "A reaction video, not the song", tag: "reaction" },
+  { pattern: /\b(tutorial|lesson|how to play|guitar chords|piano tutorial)\b/, points: 45, reason: "A lesson, not the song", tag: "tutorial" },
+  { pattern: /\binterview\b|\bpodcast\b|\bbehind the scenes\b/, points: 40, reason: "Talk, not music", tag: "talk" },
+  { pattern: /\bkaraoke\b/, points: 35, reason: "Karaoke version", tag: "karaoke" },
+  { pattern: /\b(1|2|3|10) hours?\b|\bhour loop\b|\b loop\b/, points: 30, reason: "A loop, not the track", tag: "loop" },
+  { pattern: /\b8d\b|\bnightcore\b/, points: 30, reason: "Altered version", tag: "altered" },
+  { pattern: /\bslowed\b|\bsped up\b|\breverb\b/, points: 25, reason: "Slowed or sped-up edit", tag: "edit" },
+  { pattern: /\bcover\b/, points: 25, reason: "A cover by someone else", tag: "cover" },
+  { pattern: /\binstrumental\b/, points: 15, reason: "Instrumental only", tag: "instrumental" },
+  { pattern: /\bremix\b/, points: 8, reason: "A remix", tag: "remix" },
+];
+
+export type SongScore = { score: number; reasons: string[]; tags: string[] };
+
+/**
+ * Musie's own relevance scorecard for a song search, 0–100: how well the title and channel match
+ * what was typed (typos allowed), YouTube's own ranking, official uploads, and penalties for
+ * reactions, covers, loops, lessons and the like unless the search asked for them.
+ */
+export function scoreSong(query: string, c: Candidate, rank: number): SongScore {
+  const typed = words(query).filter((w) => !STOPWORDS.has(w));
+  const titleWords = words(`${c.title} ${c.channel}`);
+  const joinedTitle = titleWords.join("");
+  const reasons: string[] = [];
+  const tags: string[] = [];
+
+  let coverage = 1;
+  if (typed.length > 0) {
+    const scores = typed.map((t, i) => Math.max(0, ...titleWords.map((w) => wordMatch(t, w, i === typed.length - 1))));
+    coverage = scores.reduce((a, b) => a + b, 0) / typed.length;
+    if (typed.length > 1 && joinedTitle.includes(typed.join(""))) coverage = 1;
+  }
+  let score = 15 + coverage * coverage * 60;
+  if (coverage >= 0.95) reasons.push("Title matches your search");
+  else if (coverage >= 0.6) reasons.push("Close match (typos allowed)");
+  else reasons.push("Weak match to your search");
+
+  const rankBoost = Math.max(0, 12 - rank * 1.5);
+  score += rankBoost;
+  if (rank === 0) reasons.push("YouTube's top result");
+
+  const lowerTitle = c.title.toLowerCase();
+  const official = / - topic$/i.test(c.channel) || /vevo$/i.test(c.channel) || /official (music )?(video|audio|visualizer)/i.test(c.title);
+  if (official) {
+    score += 10;
+    reasons.push("Official upload");
+    tags.push("official");
+  }
+
+  const asked = ` ${typed.join(" ")} `;
+  for (const p of PENALTIES) {
+    if (p.pattern.test(lowerTitle) && !p.pattern.test(asked)) {
+      score -= p.points;
+      reasons.push(p.reason);
+      tags.push(p.tag);
+    }
+  }
+
+  if (c.durationSeconds !== null && !isSongLength(c.durationSeconds)) {
+    score -= 25;
+    reasons.push("Not song length");
+  }
+
+  return { score: Math.max(0, Math.min(100, Math.round(score))), reasons: reasons.slice(0, 4), tags };
+}
+
+/** The lowest scorecard score a song search will ever show. */
+export const MIN_SONG_SCORE = 50;

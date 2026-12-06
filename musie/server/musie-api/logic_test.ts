@@ -10,6 +10,8 @@ import {
   RateLimiter,
   sanitizePlan,
   sanitizeScores,
+  scoreSong,
+  words,
 } from "./logic.ts";
 
 function cand(id: string, duration: number | null = 200): Candidate {
@@ -102,4 +104,38 @@ Deno.test("RateLimiter allows up to the limit per window", () => {
   assert(!limiter.allow("d", 20));
   assert(limiter.allow("other", 20));
   assert(limiter.allow("d", 1500));
+});
+
+function vid(title: string, channel: string, duration: number | null = 200): Candidate {
+  return { videoId: "abcdefghijk", title, channel, description: "", thumbnailUrl: null, durationSeconds: duration, publishedAt: null };
+}
+
+Deno.test("cleanText never cuts an emoji in half", () => {
+  const text = "bad guy: https://smarturl.it/BILLIEALBUM \u{1F90D} more";
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  for (let max = 1; max <= text.length; max++) assertEquals(lone.test(cleanText(text, max)), false, `max ${max}`);
+  // Lone surrogates already in the text are removed so Postgres JSON accepts it.
+  assertEquals(cleanText("a\uD83Db", 10), "ab");
+  assertEquals(cleanText("x\uDC00y", 10), "xy");
+});
+
+Deno.test("words strips accents and punctuation", () => {
+  assertEquals(words("Beyoncé – CUFF IT (Official)"), ["beyonce", "cuff", "it", "official"]);
+});
+
+Deno.test("scoreSong forgives typos and ranks official uploads high", () => {
+  const s = scoreSong("Billy ellish", vid("Billie Eilish - BIRDS OF A FEATHER (Official Music Video)", "BillieEilishVEVO"), 0);
+  assert(s.score >= 70, `got ${s.score}`);
+  assert(s.tags.includes("official"));
+});
+
+Deno.test("scoreSong drops unrelated, reaction and cover videos", () => {
+  assert(scoreSong("billie eilish", vid("Billy Joel - Piano Man", "Billy Joel"), 4).score < 50);
+  assert(scoreSong("billie eilish bad guy", vid("Billie Eilish - bad guy REACTION!!", "Some Reactor"), 1).score < 50);
+  assert(scoreSong("bad guy billie eilish", vid("bad guy - Billie Eilish (cover)", "Singer"), 2).score < 70);
+  assert(scoreSong("bad guy cover", vid("bad guy - Billie Eilish (cover)", "Singer"), 0).score >= 50);
+});
+
+Deno.test("scoreSong matches a half-typed last word", () => {
+  assert(scoreSong("taylor sw", vid("Taylor Swift - Fortnight (Official Video)", "TaylorSwiftVEVO"), 0).score >= 80);
 });

@@ -164,17 +164,23 @@ struct MenuList: View {
         }
         .onChange(of: model.textFocused) { _, focused in fieldFocused = focused }
         .onChange(of: fieldFocused) { _, focused in if model.textFocused != focused { model.textFocused = focused } }
+        .task(id: model.screen) {
+            // Screens that open with the keyboard up: wait for the field to exist, then focus it.
+            guard model.textFocused else { return }
+            try? await Task.sleep(for: .milliseconds(120))
+            fieldFocused = true
+        }
     }
 
     @ViewBuilder
     private func rowView(_ row: Row, index: Int, selected: Bool) -> some View {
         if row.isTextField {
             HStack(spacing: 8) {
-                Image(systemName: "sparkle.magnifyingglass")
+                Image(systemName: "magnifyingglass")
                     .foregroundStyle(selected ? .white : Theme.selectionBottom)
                 TextField("", text: $model.text, prompt: Text(row.title).foregroundStyle(selected ? Color.white.opacity(0.8) : Theme.rowSubtext))
                     .focused($fieldFocused)
-                    .submitLabel(.search)
+                    .submitLabel(model.screen == .search ? .go : .done)
                     .onSubmit { model.submitText() }
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(selected ? .white : Theme.rowText)
@@ -314,6 +320,25 @@ struct NowPlayingDetail: View {
                     } else if player.isRefilling {
                         Text("Finding the next pick…").font(.system(size: 12)).foregroundStyle(Theme.rowSubtext)
                     }
+                    Button {
+                        model.continueInYouTube(pick)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "pip.enter")
+                            Text("Continue in YouTube")
+                                .font(.system(size: 13, weight: .semibold))
+                            Spacer(minLength: 0)
+                            Text("background · PiP")
+                                .font(.system(size: 11))
+                                .opacity(0.85)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .frame(height: 34)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.selectionGradient))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens this song in the YouTube app at the same moment")
                     Text("Scroll the wheel to scrub · centre for the scorecard")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.rowSubtext)
@@ -327,7 +352,7 @@ struct NowPlayingDetail: View {
                     .font(.system(size: 28))
                 Text("Nothing playing")
                     .font(.system(size: 15, weight: .semibold))
-                Text("Press MENU and try a Mood Search")
+                Text("Press MENU and try Search")
                     .font(.system(size: 12))
             }
             .foregroundStyle(Theme.rowSubtext)

@@ -14,12 +14,20 @@ final class FakeAPI: MusieAPI, @unchecked Sendable {
     var searchCalls: [(query: String, exclude: [String], round: Int)] = []
     var nextSearch: SearchResponse?
     var liked: [(Bool, String)] = []
+    var songCalls: [String] = []
+    var nextSongs: [Pick] = []
+    var trendingPicks: [Pick] = []
 
     func search(query: String, exclude: [String], round: Int) async throws -> SearchResponse {
         searchCalls.append((query, exclude, round))
         if let nextSearch { return nextSearch }
         throw APIError(status: 503, message: "offline")
     }
+    func songs(query: String) async throws -> SearchResponse {
+        songCalls.append(query)
+        return SearchResponse(query: query, interpretation: "", playlistName: query, moodTags: [], picks: nextSongs)
+    }
+    func trending() async throws -> [Pick] { trendingPicks }
     func playlists() async throws -> [PlaylistSummary] { [] }
     func playlist(id: String) async throws -> PlaylistDetail { throw APIError(status: 404, message: "nope") }
     func createPlaylist(name: String, mood: String, description: String, picks: [Pick]) async throws -> PlaylistDetail {
@@ -295,9 +303,10 @@ final class AppModelTests: XCTestCase {
 
     func testSelectPushesAndMenuPops() {
         let (model, _) = makeModel()
-        model.select() // "Mood Search"
+        model.select() // "Search"
         XCTAssertEqual(model.screen, .search)
         XCTAssertTrue(model.rows(for: .search).first?.isTextField == true)
+        XCTAssertTrue(model.textFocused, "Search opens with the keyboard up")
         model.select() // focuses the text field
         XCTAssertTrue(model.textFocused)
         model.menu()
@@ -317,6 +326,41 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.screen, .nowPlaying)
         XCTAssertEqual(model.player.current?.id, "bbbbbbbbbbb")
         XCTAssertEqual(model.player.upNext?.id, "aaaaaaaaaaa")
+    }
+
+    func testSearchShowsTrendingThenLiveScoredSongs() async throws {
+        let (model, api) = makeModel()
+        model.typingPause = .milliseconds(10)
+        api.trendingPicks = [makePick("ttttttttttt", score: nil)]
+        api.nextSongs = [makePick("aaaaaaaaaaa", score: 88), makePick("bbbbbbbbbbb", score: 61)]
+        model.push(.search)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(model.rows(for: .search).map(\.id), ["field", "trend-ttttttttttt"])
+
+        model.text = "b"
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(api.songCalls.isEmpty, "One letter isn't enough to search")
+
+        model.text = "billie"
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(api.songCalls, ["billie"])
+        let rows = model.rows(for: .search)
+        XCTAssertEqual(rows.map(\.id), ["field", "song-aaaaaaaaaaa", "song-bbbbbbbbbbb"])
+        XCTAssertEqual(rows[1].trailing, .score(88))
+
+        model.submitText() // Return plays the top match
+        XCTAssertEqual(model.screen, .nowPlaying)
+        XCTAssertEqual(model.player.current?.id, "aaaaaaaaaaa")
+        XCTAssertEqual(model.local.recentSearches.first, "billie")
+    }
+
+    func testRenamedMenus() {
+        let (model, _) = makeModel()
+        let titles = model.rows(for: .main).map(\.title)
+        XCTAssertTrue(titles.contains("Search"))
+        XCTAssertTrue(titles.contains("Playlists"))
+        XCTAssertFalse(titles.contains("Mood Search"))
+        XCTAssertEqual(Screen.playlists.title, "Playlists")
     }
 
     func testLikeTogglesLocallyAndOnServer() async throws {
