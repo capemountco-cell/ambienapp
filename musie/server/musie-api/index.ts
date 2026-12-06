@@ -16,6 +16,7 @@ import {
   decodeEntities,
   HttpError,
   mergeCandidates,
+  MIN_SONG_SCORE,
   moodFromLikes,
   parseIsoDuration,
   PLAN_PROMPT,
@@ -26,6 +27,7 @@ import {
   SCORE_PROMPT,
   SCORE_SCHEMA,
   type Score,
+  scoreSong,
   type SearchPlan,
 } from "./logic.ts";
 
@@ -213,6 +215,62 @@ async function moodSearch(deviceId: string, mood: string, exclude: string[], rou
   return { plan, picks };
 }
 
+// ---------- Song search and trending ----------
+
+/**
+ * A plain song search: YouTube music results, each given Musie's relevance scorecard, best first.
+ * Anything under MIN_SONG_SCORE is dropped, so an unrelated video never shows up.
+ */
+async function songSearch(query: string): Promise<Pick[]> {
+  const candidates = await searchYouTube(query);
+  const scored = candidates
+    .map((c, rank) => ({ c, s: scoreSong(query, c, rank) }))
+    .filter((x) => x.s.score >= MIN_SONG_SCORE)
+    .sort((a, b) => b.s.score - a.s.score)
+    .slice(0, 12);
+  await saveTracks(scored.map((x) => x.c));
+  const now = new Date().toISOString();
+  return scored.map(({ c, s }) => ({
+    track: { videoId: c.videoId, title: c.title, channel: c.channel, thumbnailUrl: c.thumbnailUrl, durationSeconds: c.durationSeconds },
+    // Not stored: one search can run on every pause in typing. The id is not a UUID, so history
+    // and playlists simply record the song without this scorecard.
+    scorecard: { id: `rel:${c.videoId}`, videoId: c.videoId, query, score: s.score, reasons: s.reasons, tags: s.tags, createdAt: now },
+  }));
+}
+
+/** The most popular music videos on YouTube right now. Cached for an hour per region. */
+async function trending(region: string): Promise<Pick[]> {
+  const key = `trending:${region}`;
+  const cached = await sql`select payload from musie.search_cache where cache_key = ${key} and created_at > now() - interval '1 hour'`;
+  let candidates = cached.length > 0 ? cached[0].payload as Candidate[] : null;
+  if (!candidates) {
+    const data = await youtube("videos", { part: "snippet,contentDetails,status", chart: "mostPopular", videoCategoryId: "10", regionCode: region, maxResults: "25" });
+    candidates = [];
+    for (const v of (data.items as Array<Record<string, any>> | undefined) ?? []) {
+      if (v.status?.embeddable === false) continue;
+      const sn = v.snippet ?? {};
+      const durationSeconds = parseIsoDuration(v.contentDetails?.duration);
+      if (durationSeconds !== null && (durationSeconds < 75 || durationSeconds > 15 * 60)) continue;
+      candidates.push({
+        videoId: v.id,
+        title: decodeEntities(cleanText(sn.title, 140)),
+        channel: decodeEntities(cleanText(sn.channelTitle, 80)),
+        description: "",
+        thumbnailUrl: sn.thumbnails?.high?.url ?? sn.thumbnails?.medium?.url ?? null,
+        durationSeconds,
+        publishedAt: sn.publishedAt ?? null,
+      });
+    }
+    await sql`insert into musie.search_cache (cache_key, payload) values (${key}, ${sql.json(candidates)})
+              on conflict (cache_key) do update set payload = excluded.payload, created_at = now()`;
+  }
+  await saveTracks(candidates);
+  return candidates.map((c) => ({
+    track: { videoId: c.videoId, title: c.title, channel: c.channel, thumbnailUrl: c.thumbnailUrl, durationSeconds: c.durationSeconds },
+    scorecard: null as unknown as ScorecardDTO,
+  }));
+}
+
 // ---------- Playlists ----------
 
 async function playlistSummaries(deviceId: string) {
@@ -319,6 +377,18 @@ async function route(req: Request): Promise<Response> {
   }
 
   const deviceId = await authenticate(req);
+
+  if (method === "POST" && path === "/songs") {
+    const query = cleanText(body.query, 120);
+    if (query.length < 2) throw new HttpError(400, "Type a song or an artist.");
+    const picks = await songSearch(query);
+    return json({ query, interpretation: "", playlistName: query, moodTags: [], picks });
+  }
+
+  if (method === "GET" && path === "/trending") {
+    const region = /^[A-Z]{2}$/.test(url.searchParams.get("region") ?? "") ? url.searchParams.get("region")! : "US";
+    return json({ picks: await trending(region) });
+  }
 
   if (method === "POST" && path === "/search") {
     const mood = cleanText(body.query, 200);

@@ -18,12 +18,12 @@ enum Screen: Hashable {
     var title: String {
         switch self {
         case .main: return "Musie"
-        case .search: return "Mood Search"
+        case .search: return "Search"
         case let .results(r): return r.playlistName
         case .nowPlaying: return "Now Playing"
         case .scorecard: return "Scorecard"
-        case .playlists: return "Musie Mixes"
-        case .mixes: return "New Mix"
+        case .playlists: return "Playlists"
+        case .mixes: return "New Playlist"
         case let .playlist(p): return p.name
         case .liked: return "Liked Songs"
         case .history: return "History"
@@ -34,8 +34,8 @@ enum Screen: Hashable {
     /// Screens whose first row is a text field.
     var textPrompt: String? {
         switch self {
-        case .search: return "Type a mood, scene or song…"
-        case .mixes: return "Describe a mix…"
+        case .search: return "Song, artist or lyric…"
+        case .mixes: return "Describe a playlist…"
         default: return nil
         }
     }
@@ -59,7 +59,9 @@ struct Row: Identifiable {
 final class AppModel: ObservableObject {
     @Published private(set) var stack: [Screen] = [.main]
     @Published private(set) var selections: [Int] = [0]
-    @Published var text = ""
+    @Published var text = "" {
+        didSet { if text != oldValue { textChanged() } }
+    }
     @Published var textFocused = false
     @Published private(set) var busy: String?
     @Published var toast: String?
@@ -70,6 +72,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var history: [HistoryItem] = []
     @Published private(set) var health: ServerHealth?
     @Published private(set) var pendingDelete: String?
+    /// The most popular music on YouTube right now, shown on Search before anything is typed.
+    @Published private(set) var trending: [Pick] = []
+    /// Songs for what's in the search field, scored for relevance; nothing under 50 ever arrives.
+    @Published private(set) var live: SearchResponse?
+    @Published private(set) var liveLoading = false
+    private var liveTask: Task<Void, Never>?
+    private var trendingTask: Task<Void, Never>?
+    /// How long typing must pause before Musie asks YouTube.
+    var typingPause: Duration = .milliseconds(450)
     /// Set once the wheel has bumped against the end of the list, so a long drag bumps only once.
     private var edgeBumped = false
 
@@ -129,6 +140,12 @@ final class AppModel: ObservableObject {
         textFocused = false
         pendingDelete = nil
         if screen.textPrompt != nil { text = "" }
+        if screen == .search {
+            // One click on Search and the keyboard is already up.
+            live = nil
+            textFocused = true
+            loadTrending()
+        }
     }
 
     func replaceTop(with screen: Screen) {
@@ -220,7 +237,12 @@ final class AppModel: ObservableObject {
         textFocused = false
         guard query.count >= 2 else { return }
         switch screen {
-        case .search: runSearch(query)
+        case .search:
+            if let live, live.query == query, !live.picks.isEmpty {
+                playSong(in: live, at: 0)
+            } else {
+                runSearch(query)
+            }
         case .mixes: generateMix(mood: query)
         default: break
         }
@@ -238,14 +260,14 @@ final class AppModel: ObservableObject {
     func rows(for screen: Screen) -> [Row] {
         switch screen {
         case .main:
-            var rows: [Row] = [Row(id: "search", title: "Mood Search", trailing: .chevron) { [weak self] in self?.push(.search) }]
+            var rows: [Row] = [Row(id: "search", title: "Search", trailing: .chevron) { [weak self] in self?.push(.search) }]
             if player.current != nil {
                 rows.append(Row(id: "now", title: "Now Playing", trailing: .chevron) { [weak self] in self?.push(.nowPlaying) })
             } else if let last = local.lastResults {
                 rows.append(Row(id: "last", title: "Last Search", subtitle: last.query, trailing: .chevron) { [weak self] in self?.push(.results(last)) })
             }
             rows += [
-                Row(id: "mixes", title: "Musie Mixes", trailing: .chevron) { [weak self] in self?.openPlaylists() },
+                Row(id: "mixes", title: "Playlists", trailing: .chevron) { [weak self] in self?.openPlaylists() },
                 Row(id: "liked", title: "Liked Songs", trailing: .chevron) { [weak self] in self?.openLiked() },
                 Row(id: "history", title: "History", trailing: .chevron) { [weak self] in self?.openHistory() },
                 Row(id: "settings", title: "Settings", trailing: .chevron) { [weak self] in self?.openSettings() },
@@ -254,11 +276,33 @@ final class AppModel: ObservableObject {
 
         case .search:
             var rows = [Row(id: "field", title: Screen.search.textPrompt!, isTextField: true)]
-            rows += local.recentSearches.map { q in
-                Row(id: "recent-\(q)", title: q, subtitle: "Recent", trailing: .chevron) { [weak self] in self?.runSearch(q) }
+            let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if typed.count >= 2 {
+                if let live {
+                    if live.picks.isEmpty && !liveLoading {
+                        rows.append(Row(id: "none", title: "No matching songs", subtitle: "Musie only shows songs that really match"))
+                    }
+                    rows += live.picks.enumerated().map { i, p in
+                        Row(id: "song-\(p.id)", title: p.track.title, subtitle: p.track.channel, trailing: .score(p.score ?? 0)) { [weak self] in
+                            self?.playSong(in: live, at: i)
+                        }
+                    }
+                } else {
+                    rows.append(Row(id: "loading", title: "Searching YouTube…"))
+                }
+                return rows
             }
-            rows += Self.suggestedMoods.filter { m in !local.recentSearches.contains { $0.caseInsensitiveCompare(m) == .orderedSame } }.map { m in
-                Row(id: "mood-\(m)", title: m, subtitle: "Try this mood", trailing: .chevron) { [weak self] in self?.runSearch(m) }
+            rows += local.recentSearches.prefix(3).map { q in
+                Row(id: "recent-\(q)", title: q, subtitle: "Recent", trailing: .chevron) { [weak self] in self?.text = q }
+            }
+            if trending.isEmpty {
+                rows.append(Row(id: "trending-loading", title: "Loading what's popular…"))
+            }
+            let popular = trending
+            rows += popular.enumerated().map { i, p in
+                Row(id: "trend-\(p.id)", title: p.track.title, subtitle: "Trending #\(i + 1) · \(p.track.channel)", trailing: .chevron) { [weak self] in
+                    self?.play(popular, at: i, mode: .sequential, query: nil)
+                }
             }
             return rows
 
@@ -268,9 +312,11 @@ final class AppModel: ObservableObject {
                 rows.append(Row(id: "playall", title: "Play by Relevance", subtitle: r.interpretation, trailing: .chevron) { [weak self] in
                     self?.play(r.picks, at: 0, mode: .relevance, query: r.query)
                 })
-                rows.append(Row(id: "save", title: "Save as Mix", subtitle: "“\(r.playlistName)”", trailing: .chevron) { [weak self] in self?.save(r) })
+                rows.append(Row(id: "save", title: "Save as Playlist", subtitle: "“\(r.playlistName)”", trailing: .chevron) { [weak self] in self?.save(r) })
             }
-            rows.append(Row(id: "more", title: "Find More Like This", trailing: .chevron) { [weak self] in self?.loadMore(r) })
+            if !r.interpretation.isEmpty {
+                rows.append(Row(id: "more", title: "Find More Like This", trailing: .chevron) { [weak self] in self?.loadMore(r) })
+            }
             rows += r.picks.enumerated().map { i, p in
                 Row(id: p.id, title: p.track.title, subtitle: p.scorecard?.reasons.first ?? p.track.channel, trailing: .score(p.score ?? 0)) { [weak self] in
                     self?.play(r.picks, at: i, mode: .relevance, query: r.query)
@@ -286,40 +332,44 @@ final class AppModel: ObservableObject {
             var rows: [Row] = [
                 Row(id: "like", title: liked ? "Liked" : "Like This Song", trailing: liked ? .heart : .none) { [weak self] in self?.toggleLike(p) },
             ]
-            if player.current?.id != p.id {
+            if player.current?.id == p.id {
+                rows.append(Row(id: "youtube", title: "Continue in YouTube", subtitle: "Background play & picture-in-picture", trailing: .chevron) { [weak self] in
+                    self?.continueInYouTube(p)
+                })
+            } else {
                 rows.append(Row(id: "play", title: "Play Now", trailing: .chevron) { [weak self] in self?.play([p], at: 0, mode: .relevance, query: p.scorecard?.query) })
             }
             if let s = p.scorecard {
-                rows += s.reasons.enumerated().map { i, reason in Row(id: "reason-\(i)", title: reason, subtitle: "Why it fits") }
+                rows += s.reasons.enumerated().map { i, reason in Row(id: "reason-\(i)", title: reason, subtitle: "Why it matches") }
                 if !s.tags.isEmpty { rows.append(Row(id: "tags", title: s.tags.map { "#\($0)" }.joined(separator: " "), subtitle: "Mood tags")) }
                 rows.append(Row(id: "query", title: "“\(s.query)”", subtitle: "Scored for this search"))
             } else {
-                rows.append(Row(id: "noscore", title: "No AI scorecard", subtitle: "Played from a list, not a mood search"))
+                rows.append(Row(id: "noscore", title: "No relevance score", subtitle: "Played from a list, not a search"))
             }
             rows.append(Row(id: "channel", title: p.track.channel, subtitle: "YouTube channel"))
             return rows
 
         case .playlists:
             var rows: [Row] = [
-                Row(id: "new", title: "New Mix from a Mood", trailing: .chevron) { [weak self] in self?.push(.mixes) },
-                Row(id: "auto", title: "Auto Mix from My Likes", subtitle: "Musie builds one from what you love", trailing: .chevron) { [weak self] in self?.generateMix(mood: nil) },
+                Row(id: "new", title: "New Playlist from a Mood", trailing: .chevron) { [weak self] in self?.push(.mixes) },
+                Row(id: "auto", title: "Auto Playlist from My Likes", subtitle: "Musie builds one from what you love", trailing: .chevron) { [weak self] in self?.generateMix(mood: nil) },
             ]
             rows += playlists.map { p in
-                Row(id: p.id, title: p.name, subtitle: "\(p.trackCount) songs\(p.isGenerated ? " · AI mix" : "")", trailing: .chevron) { [weak self] in self?.openPlaylist(p.id) }
+                Row(id: p.id, title: p.name, subtitle: "\(p.trackCount) songs\(p.isGenerated ? " · AI playlist" : "")", trailing: .chevron) { [weak self] in self?.openPlaylist(p.id) }
             }
             return rows
 
         case .mixes:
             var rows = [Row(id: "field", title: Screen.mixes.textPrompt!, isTextField: true)]
             rows += Self.suggestedMoods.map { m in
-                Row(id: "mix-\(m)", title: m, subtitle: "Generate this mix", trailing: .chevron) { [weak self] in self?.generateMix(mood: m) }
+                Row(id: "mix-\(m)", title: m, subtitle: "Generate this playlist", trailing: .chevron) { [weak self] in self?.generateMix(mood: m) }
             }
             return rows
 
         case let .playlist(p):
             var rows: [Row] = []
             if !p.items.isEmpty {
-                rows.append(Row(id: "play", title: "Play Mix", subtitle: p.description.isEmpty ? nil : p.description, trailing: .chevron) { [weak self] in
+                rows.append(Row(id: "play", title: "Play All", subtitle: p.description.isEmpty ? nil : p.description, trailing: .chevron) { [weak self] in
                     self?.play(p.items, at: 0, mode: .sequential, query: nil)
                 })
             }
@@ -329,7 +379,7 @@ final class AppModel: ObservableObject {
                 }
             }
             let confirming = pendingDelete == p.id
-            rows.append(Row(id: "delete", title: confirming ? "Press again to delete" : "Delete Mix") { [weak self] in self?.deletePlaylist(p) })
+            rows.append(Row(id: "delete", title: confirming ? "Press again to delete" : "Delete Playlist") { [weak self] in self?.deletePlaylist(p) })
             return rows
 
         case .liked:
@@ -385,7 +435,7 @@ final class AppModel: ObservableObject {
                     self.persist()
                     self.toast = "Recent searches cleared"
                 },
-                Row(id: "about", title: "About Musie", subtitle: "Music from YouTube · picks scored by AI"),
+                Row(id: "about", title: "About Musie", subtitle: "Music from YouTube · every pick scored for relevance"),
             ]
         }
     }
@@ -397,19 +447,77 @@ final class AppModel: ObservableObject {
         if screen != .nowPlaying { push(.nowPlaying) }
     }
 
+    /// Return key with no live results yet: find the song and play the best match straight away.
     func runSearch(_ query: String) {
-        local.remember(search: query)
-        persist()
-        perform("Scoring songs for “\(query)”…") { [self] in
-            let result = try await api.search(query: query, exclude: [], round: 0)
-            local.lastResults = result
-            persist()
+        liveTask?.cancel()
+        perform("Finding “\(query)”…") { [self] in
+            let result = try await api.songs(query: query)
+            live = result
+            liveLoading = false
             if result.picks.isEmpty {
-                toast = "No songs found. Try other words."
+                toast = "No matching songs. Try other words."
             } else {
-                push(.results(result))
+                playSong(in: result, at: 0)
             }
         }
+    }
+
+    /// Plays one song from search results; the rest follow by relevance.
+    func playSong(in result: SearchResponse, at index: Int) {
+        textFocused = false
+        local.remember(search: result.query)
+        local.lastResults = result
+        persist()
+        play(result.picks, at: index, mode: .relevance, query: nil)
+    }
+
+    private func textChanged() {
+        guard screen == .search else { return }
+        liveTask?.cancel()
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        clampSelection()
+        guard query.count >= 2 else {
+            live = nil
+            liveLoading = false
+            return
+        }
+        liveLoading = true
+        let pause = typingPause
+        liveTask = Task { [weak self] in
+            try? await Task.sleep(for: pause)
+            guard !Task.isCancelled, let self else { return }
+            do {
+                let result = try await self.api.songs(query: query)
+                guard !Task.isCancelled else { return }
+                self.live = result
+                self.liveLoading = false
+                self.clampSelection()
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.liveLoading = false
+                self.toast = error.localizedDescription
+            }
+        }
+    }
+
+    private func loadTrending() {
+        guard trending.isEmpty, trendingTask == nil else { return }
+        trendingTask = Task { [weak self] in
+            let picks = (try? await self?.api.trending()) ?? []
+            guard let self else { return }
+            self.trending = picks
+            self.trendingTask = nil
+            self.clampSelection()
+        }
+    }
+
+    /// YouTube doesn't let other apps play its videos hidden or in the background, so this hands
+    /// the song to the YouTube app at the same second, where background play and picture-in-picture work.
+    func continueInYouTube(_ pick: Pick) {
+        let seconds = player.current?.id == pick.id ? Int(player.currentTime) : 0
+        if player.state == .playing { player.togglePlayPause() }
+        guard let url = URL(string: "https://www.youtube.com/watch?v=\(pick.track.videoId)&t=\(seconds)s") else { return }
+        UIApplication.shared.open(url)
     }
 
     private func loadMore(_ r: SearchResponse) {
@@ -427,7 +535,7 @@ final class AppModel: ObservableObject {
 
     private func save(_ r: SearchResponse) {
         let picks = r.picks.filter { ($0.score ?? 0) >= settings.threshold }
-        perform("Saving mix…") { [self] in
+        perform("Saving playlist…") { [self] in
             let saved = try await api.createPlaylist(name: r.playlistName, mood: r.query, description: r.interpretation, picks: picks.isEmpty ? Array(r.picks.prefix(10)) : picks)
             upsert(saved.summary)
             toast = "Saved “\(saved.name)” (\(saved.trackCount) songs)"
@@ -435,7 +543,7 @@ final class AppModel: ObservableObject {
     }
 
     func generateMix(mood: String?) {
-        perform(mood == nil ? "Mixing from your likes…" : "Building your mix…") { [self] in
+        perform(mood == nil ? "Mixing from your likes…" : "Building your playlist…") { [self] in
             let mix = try await api.generatePlaylist(mood: mood)
             upsert(mix.summary)
             if case .mixes = screen { menu() }
@@ -456,7 +564,7 @@ final class AppModel: ObservableObject {
     }
 
     private func openPlaylist(_ id: String) {
-        perform("Opening mix…") { [self] in
+        perform("Opening playlist…") { [self] in
             push(.playlist(try await api.playlist(id: id)))
         }
     }

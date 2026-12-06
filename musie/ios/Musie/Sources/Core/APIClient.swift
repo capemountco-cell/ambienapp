@@ -9,6 +9,10 @@ struct APIError: LocalizedError, Equatable {
 /// Everything the app asks of the musie-api server. A protocol so tests and previews can fake it.
 protocol MusieAPI: Sendable {
     func search(query: String, exclude: [String], round: Int) async throws -> SearchResponse
+    /// Songs on YouTube for a typed title, artist or lyric, each scored for relevance.
+    func songs(query: String) async throws -> SearchResponse
+    /// The most popular music on YouTube right now.
+    func trending() async throws -> [Pick]
     func playlists() async throws -> [PlaylistSummary]
     func playlist(id: String) async throws -> PlaylistDetail
     func createPlaylist(name: String, mood: String, description: String, picks: [Pick]) async throws -> PlaylistDetail
@@ -44,6 +48,16 @@ actor HTTPMusieAPI: MusieAPI {
 
     func search(query: String, exclude: [String], round: Int) async throws -> SearchResponse {
         try await send("POST", "/search", body: ["query": query, "exclude": exclude, "round": round])
+    }
+
+    func songs(query: String) async throws -> SearchResponse {
+        try await send("POST", "/songs", body: ["query": query])
+    }
+
+    func trending() async throws -> [Pick] {
+        struct Wrapper: Decodable { let picks: [Pick] }
+        let w: Wrapper = try await send("GET", "/trending")
+        return w.picks
     }
 
     func playlists() async throws -> [PlaylistSummary] {
