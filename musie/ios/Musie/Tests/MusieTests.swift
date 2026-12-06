@@ -1,0 +1,308 @@
+import XCTest
+@testable import Musie
+
+// MARK: Fixtures
+
+func makePick(_ id: String, score: Int?, query: String = "rainy night drive") -> Pick {
+    let track = Track(videoId: id, title: "Song \(id)", channel: "Artist \(id)", thumbnailUrl: nil, durationSeconds: 200)
+    let card = score.map { Scorecard(id: "sc-\(id)", videoId: id, query: query, score: $0, reasons: ["Moody synths", "Slow tempo"], tags: ["night"], createdAt: "2026-12-06T00:00:00Z") }
+    return Pick(track: track, scorecard: card)
+}
+
+/// A fake server, so app logic can be tested without the network.
+final class FakeAPI: MusieAPI, @unchecked Sendable {
+    var searchCalls: [(query: String, exclude: [String], round: Int)] = []
+    var nextSearch: SearchResponse?
+    var liked: [(Bool, String)] = []
+
+    func search(query: String, exclude: [String], round: Int) async throws -> SearchResponse {
+        searchCalls.append((query, exclude, round))
+        if let nextSearch { return nextSearch }
+        throw APIError(status: 503, message: "offline")
+    }
+    func playlists() async throws -> [PlaylistSummary] { [] }
+    func playlist(id: String) async throws -> PlaylistDetail { throw APIError(status: 404, message: "nope") }
+    func createPlaylist(name: String, mood: String, description: String, picks: [Pick]) async throws -> PlaylistDetail {
+        PlaylistDetail(id: "p1", name: name, mood: mood, description: description, isGenerated: false, trackCount: picks.count, updatedAt: "", items: picks)
+    }
+    func generatePlaylist(mood: String?) async throws -> PlaylistDetail {
+        PlaylistDetail(id: "g1", name: "Mix", mood: mood ?? "", description: "", isGenerated: true, trackCount: 1, updatedAt: "", items: [makePick("aaaaaaaaaaa", score: 90)])
+    }
+    func deletePlaylist(id: String) async throws {}
+    func logPlay(_ pick: Pick, query: String?) async throws {}
+    func history() async throws -> [HistoryItem] { [] }
+    func likes() async throws -> [LikeItem] { [] }
+    func setLiked(_ liked: Bool, videoId: String) async throws { self.liked.append((liked, videoId)) }
+    func health() async throws -> ServerHealth { ServerHealth(ok: true, database: true, openai: true, youtube: true) }
+}
+
+final class MemoryTokens: TokenStore, @unchecked Sendable {
+    var token: String?
+    func load() -> String? { token }
+    func save(_ token: String?) { self.token = token }
+}
+
+// MARK: Wheel
+
+final class WheelMathTests: XCTestCase {
+    let c = CGPoint(x: 100, y: 100)
+
+    func testAnglesStartAtTwelveAndGoClockwise() {
+        XCTAssertEqual(WheelMath.angle(of: CGPoint(x: 100, y: 0), center: c), 0, accuracy: 0.001)
+        XCTAssertEqual(WheelMath.angle(of: CGPoint(x: 200, y: 100), center: c), 90, accuracy: 0.001)
+        XCTAssertEqual(WheelMath.angle(of: CGPoint(x: 100, y: 200), center: c), 180, accuracy: 0.001)
+        XCTAssertEqual(WheelMath.angle(of: CGPoint(x: 0, y: 100), center: c), 270, accuracy: 0.001)
+    }
+
+    func testDeltaTakesTheShortWayAcrossTwelve() {
+        XCTAssertEqual(WheelMath.delta(from: 350, to: 10), 20, accuracy: 0.001)
+        XCTAssertEqual(WheelMath.delta(from: 10, to: 350), -20, accuracy: 0.001)
+        XCTAssertEqual(WheelMath.delta(from: 90, to: 180), 90, accuracy: 0.001)
+    }
+
+    func testZones() {
+        func zone(_ x: CGFloat, _ y: CGFloat) -> WheelZone {
+            WheelMath.zone(of: CGPoint(x: x, y: y), center: c, outerRadius: 100, innerRadius: 38)
+        }
+        XCTAssertEqual(zone(100, 20), .menu)
+        XCTAssertEqual(zone(180, 100), .next)
+        XCTAssertEqual(zone(100, 180), .playPause)
+        XCTAssertEqual(zone(20, 100), .previous)
+        XCTAssertEqual(zone(110, 105), .center)
+        XCTAssertEqual(zone(0, 0), .outside)
+    }
+
+    func testStepAccumulatorCarriesRemainder() {
+        var acc = StepAccumulator(degreesPerStep: 18)
+        XCTAssertEqual(acc.add(10), 0)
+        XCTAssertEqual(acc.add(10), 1)
+        XCTAssertEqual(acc.residual, 2, accuracy: 0.001)
+        XCTAssertEqual(acc.add(-40), -2)
+        XCTAssertEqual(acc.add(54), 3)
+        acc.reset()
+        XCTAssertEqual(acc.residual, 0)
+    }
+}
+
+// MARK: Queue
+
+final class PlayQueueTests: XCTestCase {
+    func testRelevanceModePlaysBestUnplayedAboveThreshold() {
+        var q = PlayQueue()
+        q.load([makePick("a", score: 70), makePick("b", score: 95), makePick("c", score: 82), makePick("d", score: 40)], startAt: 1, mode: .relevance, query: "x")
+        XCTAssertEqual(q.current?.id, "b")
+        XCTAssertEqual(q.nextDecision(threshold: 60), .play(2))
+        q.start(at: 2)
+        XCTAssertEqual(q.nextDecision(threshold: 60), .play(0))
+        q.start(at: 0)
+        // Only "d" (40) left: below threshold, so fetch more.
+        XCTAssertEqual(q.nextDecision(threshold: 60), .refill)
+        // When refilling is not allowed, settle for the best remaining.
+        XCTAssertEqual(q.nextDecision(threshold: 60, allowRefill: false), .play(3))
+    }
+
+    func testRelevanceWithoutQueryPlaysRemainingThenEnds() {
+        var q = PlayQueue()
+        q.load([makePick("a", score: 90), makePick("b", score: 20)], startAt: 0, mode: .relevance, query: nil)
+        XCTAssertEqual(q.nextDecision(threshold: 60), .play(1))
+        q.start(at: 1)
+        XCTAssertEqual(q.nextDecision(threshold: 60), .end)
+    }
+
+    func testTiesKeepListOrder() {
+        var q = PlayQueue()
+        q.load([makePick("a", score: 50), makePick("b", score: 80), makePick("c", score: 80)], startAt: 0, mode: .relevance, query: nil)
+        XCTAssertEqual(q.nextDecision(threshold: 60), .play(1))
+    }
+
+    func testSequentialModePlaysInOrder() {
+        var q = PlayQueue()
+        q.load([makePick("a", score: nil), makePick("b", score: nil), makePick("c", score: nil)], startAt: 1, mode: .sequential, query: nil)
+        XCTAssertEqual(q.nextDecision(threshold: 60), .play(2))
+        q.start(at: 2)
+        XCTAssertEqual(q.nextDecision(threshold: 60), .end)
+    }
+
+    func testAppendSkipsDuplicatesAndCountsRounds() {
+        var q = PlayQueue()
+        q.load([makePick("a", score: 90), makePick("a", score: 90)], startAt: 0, mode: .relevance, query: "x")
+        XCTAssertEqual(q.picks.count, 1)
+        XCTAssertEqual(q.append([makePick("a", score: 99), makePick("b", score: 88), makePick("b", score: 88)]), 1)
+        XCTAssertEqual(q.round, 1)
+        XCTAssertEqual(q.nextDecision(threshold: 60), .play(1))
+    }
+
+    func testGoBackReturnsToPreviousSong() {
+        var q = PlayQueue()
+        q.load([makePick("a", score: 90), makePick("b", score: 80)], startAt: 0, mode: .relevance, query: nil)
+        XCTAssertFalse(q.goBack())
+        q.start(at: 1)
+        XCTAssertTrue(q.goBack())
+        XCTAssertEqual(q.current?.id, "a")
+    }
+
+    func testUpNextAndPrefetch() {
+        var q = PlayQueue()
+        q.load([makePick("a", score: 90), makePick("b", score: 75), makePick("c", score: 30)], startAt: 0, mode: .relevance, query: "x")
+        XCTAssertEqual(q.upNext(threshold: 60)?.id, "b")
+        XCTAssertTrue(q.shouldPrefetch(threshold: 60))
+        XCTAssertFalse(q.shouldPrefetch(threshold: 20))
+    }
+
+    func testQueueSurvivesCodableRoundTrip() throws {
+        var q = PlayQueue()
+        q.load([makePick("a", score: 90), makePick("b", score: 75)], startAt: 1, mode: .relevance, query: "x")
+        let decoded = try JSONDecoder().decode(PlayQueue.self, from: JSONEncoder().encode(q))
+        XCTAssertEqual(decoded, q)
+        XCTAssertEqual(decoded.current?.id, "b")
+    }
+}
+
+// MARK: Models and API
+
+final class DecodingTests: XCTestCase {
+    func testDecodesSearchResponseFromServer() throws {
+        let json = """
+        {"query":"rainy night drive","interpretation":"Slow synthwave","playlistName":"Wet Asphalt","moodTags":["night"],
+         "picks":[{"track":{"videoId":"abcdefghijk","title":"Nightcall","channel":"Kavinsky","thumbnailUrl":null,"durationSeconds":258},
+                   "scorecard":{"id":"0b8f","videoId":"abcdefghijk","query":"rainy night drive","score":94,"reasons":["Pulsing synths","Driving at night"],"tags":["synthwave"],"createdAt":"2026-12-06T00:00:00.000Z"}}]}
+        """
+        let r = try JSONDecoder().decode(SearchResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(r.picks.first?.score, 94)
+        XCTAssertEqual(r.picks.first?.track.durationSeconds, 258)
+    }
+
+    func testDecodesPlaylistWithUnscoredItems() throws {
+        let json = """
+        {"id":"p","name":"Mix","mood":"","description":"","isGenerated":true,"trackCount":1,"updatedAt":"",
+         "items":[{"track":{"videoId":"abcdefghijk","title":"T","channel":"C","thumbnailUrl":"https://i.ytimg.com/x.jpg","durationSeconds":null},"scorecard":null}]}
+        """
+        let p = try JSONDecoder().decode(PlaylistDetail.self, from: Data(json.utf8))
+        XCTAssertNil(p.items.first?.scorecard)
+        XCTAssertEqual(p.summary.trackCount, 1)
+    }
+
+    func testFormatting() {
+        XCTAssertEqual(Format.duration(187), "3:07")
+        XCTAssertEqual(Format.duration(3723), "1:02:03")
+        XCTAssertEqual(Format.duration(.nan), "0:00")
+        XCTAssertEqual(Format.verdict(95), "Perfect fit")
+        XCTAssertEqual(Format.verdict(61), "Good match")
+        XCTAssertEqual(Format.verdict(10), "Off-mood")
+    }
+
+    func testHealthSummary() {
+        XCTAssertEqual(ServerHealth(ok: true, database: true, openai: true, youtube: false).summary, "Needs YouTube key")
+        XCTAssertEqual(ServerHealth(ok: true, database: true, openai: true, youtube: true).summary, "All systems go")
+    }
+
+    func testRequestsCarryDeviceTokenAndJSON() async throws {
+        let api = HTTPMusieAPI(baseURL: URL(string: "https://example.com/functions/v1/musie-api")!, tokens: MemoryTokens())
+        let request = try await api.makeRequest("POST", "/search", body: ["query": "x"], token: "tok")
+        XCTAssertEqual(request.url?.absoluteString, "https://example.com/functions/v1/musie-api/search")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Musie-Token"), "tok")
+        XCTAssertEqual(request.httpMethod, "POST")
+        let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+        XCTAssertEqual(body?["query"] as? String, "x")
+    }
+}
+
+// MARK: Persistence
+
+final class PersistenceTests: XCTestCase {
+    func testRecentSearchesDedupeAndCap() {
+        var s = LocalState()
+        for i in 0..<12 { s.remember(search: "mood \(i)") }
+        s.remember(search: "MOOD 5")
+        XCTAssertEqual(s.recentSearches.count, LocalState.maxRecent)
+        XCTAssertEqual(s.recentSearches.first, "MOOD 5")
+        XCTAssertEqual(s.recentSearches.filter { $0.lowercased() == "mood 5" }.count, 1)
+        s.remember(search: "   ")
+        XCTAssertEqual(s.recentSearches.first, "MOOD 5")
+    }
+
+    func testLocalStoreRoundTrip() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("musie-\(UUID().uuidString).json")
+        let store = LocalStore(url: url)
+        XCTAssertEqual(store.load(), LocalState())
+        var s = LocalState()
+        s.remember(search: "summer heartbreak")
+        s.likedIds = ["abcdefghijk"]
+        store.save(s)
+        XCTAssertEqual(store.load(), s)
+    }
+
+    func testSettingsDefaultsAndThresholdCycle() {
+        let defaults = UserDefaults(suiteName: "musie-tests-\(UUID().uuidString)")!
+        let settings = Settings(defaults: defaults)
+        XCTAssertTrue(settings.autoplay)
+        XCTAssertEqual(settings.threshold, 60)
+        settings.cycleThreshold()
+        XCTAssertEqual(settings.threshold, 70)
+        settings.threshold = 90
+        settings.cycleThreshold()
+        XCTAssertEqual(settings.threshold, 50)
+        XCTAssertEqual(Settings(defaults: defaults).threshold, 50)
+    }
+}
+
+// MARK: Navigation
+
+@MainActor
+final class AppModelTests: XCTestCase {
+    func makeModel() -> (AppModel, FakeAPI) {
+        let api = FakeAPI()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("musie-\(UUID().uuidString).json")
+        let settings = Settings(defaults: UserDefaults(suiteName: "musie-tests-\(UUID().uuidString)")!)
+        Haptics.enabled = false
+        return (AppModel(api: api, settings: settings, store: LocalStore(url: url)), api)
+    }
+
+    func testWheelMovesSelectionWithinBounds() {
+        let (model, _) = makeModel()
+        let count = model.rows(for: .main).count
+        model.scroll(by: -3)
+        XCTAssertEqual(model.selection, 0)
+        model.scroll(by: 2)
+        XCTAssertEqual(model.selection, 2)
+        model.scroll(by: 50)
+        XCTAssertEqual(model.selection, count - 1)
+    }
+
+    func testSelectPushesAndMenuPops() {
+        let (model, _) = makeModel()
+        model.select() // "Mood Search"
+        XCTAssertEqual(model.screen, .search)
+        XCTAssertTrue(model.rows(for: .search).first?.isTextField == true)
+        model.select() // focuses the text field
+        XCTAssertTrue(model.textFocused)
+        model.menu()
+        XCTAssertEqual(model.screen, .main)
+        model.menu() // no-op at the root
+        XCTAssertEqual(model.screen, .main)
+    }
+
+    func testResultsRowsShowScoresAndPlayStartsQueue() {
+        let (model, _) = makeModel()
+        let response = SearchResponse(query: "q", interpretation: "i", playlistName: "P", moodTags: [], picks: [makePick("aaaaaaaaaaa", score: 91), makePick("bbbbbbbbbbb", score: 64)])
+        model.push(.results(response))
+        let rows = model.rows(for: .results(response))
+        XCTAssertEqual(rows.map(\.id), ["playall", "save", "more", "aaaaaaaaaaa", "bbbbbbbbbbb"])
+        XCTAssertEqual(rows[3].trailing, .score(91))
+        model.activate(4)
+        XCTAssertEqual(model.screen, .nowPlaying)
+        XCTAssertEqual(model.player.current?.id, "bbbbbbbbbbb")
+        XCTAssertEqual(model.player.upNext?.id, "aaaaaaaaaaa")
+    }
+
+    func testLikeTogglesLocallyAndOnServer() async throws {
+        let (model, api) = makeModel()
+        let pick = makePick("aaaaaaaaaaa", score: 80)
+        model.toggleLike(pick)
+        XCTAssertTrue(model.likedIds.contains(pick.id))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(api.liked.first?.0, true)
+        model.toggleLike(pick)
+        XCTAssertFalse(model.likedIds.contains(pick.id))
+    }
+}

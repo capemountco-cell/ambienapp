@@ -1,0 +1,439 @@
+import SwiftUI
+import WebKit
+
+/// The glass screen: title bar, the docked YouTube player whenever something is loaded, and the
+/// current menu.
+struct DeviceScreen: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var player: PlayerController
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TitleBar(title: model.screen.title, state: player.state, hasTrack: player.current != nil)
+            if player.current != nil {
+                PlayerDock(player: player) { model.player.stop() }
+            }
+            ZStack {
+                content
+                if let busy = model.busy {
+                    BusyOverlay(message: busy)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottom) { ToastView(model: model, player: player) }
+        }
+        .background(Theme.screen)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.screenCorner, style: .continuous))
+        .padding(7)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.bezelCorner, style: .continuous)
+                .fill(Theme.bezel)
+                .shadow(color: .black.opacity(0.25), radius: 1, y: 1)
+        )
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch model.screen {
+        case .nowPlaying:
+            NowPlayingDetail(model: model, player: player)
+        case let .scorecard(pick):
+            VStack(spacing: 0) {
+                ScorecardHeader(pick: pick)
+                MenuList(model: model)
+            }
+        default:
+            MenuList(model: model)
+        }
+    }
+}
+
+struct TitleBar: View {
+    let title: String
+    let state: PlaybackState
+    let hasTrack: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: state == .playing ? "play.fill" : "pause.fill")
+                .font(.system(size: 11, weight: .bold))
+                .opacity(hasTrack ? 1 : 0)
+                .frame(width: 28, alignment: .leading)
+            Spacer(minLength: 0)
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+            Text("musie")
+                .font(.system(size: 11, weight: .heavy, design: .rounded))
+                .foregroundStyle(Theme.selectionBottom)
+                .frame(width: 40, alignment: .trailing)
+        }
+        .foregroundStyle(Theme.titleText)
+        .padding(.horizontal, 10)
+        .frame(height: Theme.titleBarHeight)
+        .background(LinearGradient(colors: [Theme.titleBarTop, Theme.titleBarBottom], startPoint: .top, endPoint: .bottom))
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.18)).frame(height: 0.5) }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// YouTube's official embedded player, kept visible (at least 200 pt tall) while a song is loaded.
+struct PlayerDock: View {
+    @ObservedObject var player: PlayerController
+    var onClose: () -> Void
+
+    var body: some View {
+        YouTubePlayerView(webView: player.webView)
+            .frame(height: Theme.playerHeight)
+            .frame(maxWidth: .infinity)
+            .background(Color.black)
+            .overlay(alignment: .topTrailing) {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(Color.black.opacity(0.55)))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Stop and close player")
+            }
+    }
+}
+
+struct YouTubePlayerView: UIViewRepresentable {
+    let webView: WKWebView
+
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        container.backgroundColor = .black
+        attach(to: container)
+        return container
+    }
+
+    func updateUIView(_ container: UIView, context: Context) {
+        if webView.superview !== container { attach(to: container) }
+    }
+
+    private func attach(to container: UIView) {
+        webView.removeFromSuperview()
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            webView.topAnchor.constraint(equalTo: container.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+    }
+}
+
+/// The scrolling menu. The wheel moves the highlight; rows can also be tapped directly.
+struct MenuList: View {
+    @ObservedObject var model: AppModel
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        let rows = model.rows(for: model.screen)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        rowView(row, index: index, selected: index == model.selection)
+                            .id(row.id)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .onChange(of: model.selection) { _, newValue in
+                guard rows.indices.contains(newValue) else { return }
+                withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(rows[newValue].id) }
+            }
+        }
+        .onChange(of: model.textFocused) { _, focused in fieldFocused = focused }
+        .onChange(of: fieldFocused) { _, focused in if model.textFocused != focused { model.textFocused = focused } }
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: Row, index: Int, selected: Bool) -> some View {
+        if row.isTextField {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkle.magnifyingglass")
+                    .foregroundStyle(selected ? .white : Theme.selectionBottom)
+                TextField("", text: $model.text, prompt: Text(row.title).foregroundStyle(selected ? Color.white.opacity(0.8) : Theme.rowSubtext))
+                    .focused($fieldFocused)
+                    .submitLabel(.search)
+                    .onSubmit { model.submitText() }
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(selected ? .white : Theme.rowText)
+                    .tint(selected ? .white : Theme.selectionBottom)
+                    .autocorrectionDisabled()
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: Theme.rowHeight)
+            .background(selected ? AnyShapeStyle(Theme.selectionGradient) : AnyShapeStyle(Color.clear))
+            .contentShape(Rectangle())
+            .onTapGesture { model.activate(index) }
+        } else {
+            Button {
+                model.activate(index)
+            } label: {
+                RowView(row: row, selected: selected)
+            }
+            .buttonStyle(.plain)
+            .disabled(row.action == nil)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        }
+    }
+}
+
+struct RowView: View {
+    let row: Row
+    let selected: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(row.title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(selected ? .white : Theme.rowText)
+                    .lineLimit(row.action == nil ? 3 : 1)
+                if let subtitle = row.subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(selected ? Color.white.opacity(0.85) : Theme.rowSubtext)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            trailing
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .frame(minHeight: Theme.rowHeight)
+        .background(selected ? AnyShapeStyle(Theme.selectionGradient) : AnyShapeStyle(Color.clear))
+        .overlay(alignment: .bottom) {
+            if !selected { Rectangle().fill(Theme.divider).frame(height: 0.5).padding(.leading, 12) }
+        }
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        switch row.trailing {
+        case .none:
+            EmptyView()
+        case .chevron:
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(selected ? .white : Theme.rowSubtext)
+        case let .score(score):
+            ScoreBadge(score: score, inverted: selected)
+        case let .text(text):
+            Text(text)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(selected ? .white : Theme.rowSubtext)
+        case .heart:
+            Image(systemName: "heart.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(selected ? .white : Color.pink)
+        }
+    }
+}
+
+struct ScoreBadge: View {
+    let score: Int
+    var inverted = false
+
+    var body: some View {
+        Text("\(score)")
+            .font(.system(size: 13, weight: .bold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(inverted ? Theme.selectionBottom : .white)
+            .frame(minWidth: 30, minHeight: 22)
+            .padding(.horizontal, 2)
+            .background(Capsule().fill(inverted ? Color.white : Theme.scoreColor(score)))
+            .accessibilityLabel("Relevance \(score) out of 100")
+    }
+}
+
+/// Below the docked player on Now Playing: title, progress, the pick's scorecard summary and what's next.
+struct NowPlayingDetail: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var player: PlayerController
+
+    var body: some View {
+        if let pick = player.current {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(pick.track.title)
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(Theme.rowText)
+                                .lineLimit(2)
+                            Text(pick.track.channel)
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.rowSubtext)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        if let score = pick.score { ScoreBadge(score: score) }
+                    }
+                    ProgressBar(current: player.currentTime, duration: player.duration)
+                    if let s = pick.scorecard, let reason = s.reasons.first {
+                        Label(reason, systemImage: "sparkles")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.rowText)
+                            .lineLimit(2)
+                    }
+                    if let next = player.upNext {
+                        HStack(spacing: 6) {
+                            Text("Up next")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(Theme.rowSubtext)
+                            Text(next.track.title)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.rowText)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                            if let s = next.score { ScoreBadge(score: s) }
+                        }
+                    } else if player.isRefilling {
+                        Text("Finding the next pick…").font(.system(size: 12)).foregroundStyle(Theme.rowSubtext)
+                    }
+                    Text("Scroll the wheel to scrub · centre for the scorecard")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.rowSubtext)
+                }
+                .padding(12)
+            }
+            .scrollIndicators(.hidden)
+        } else {
+            VStack(spacing: 6) {
+                Image(systemName: "music.note")
+                    .font(.system(size: 28))
+                Text("Nothing playing")
+                    .font(.system(size: 15, weight: .semibold))
+                Text("Press MENU and try a Mood Search")
+                    .font(.system(size: 12))
+            }
+            .foregroundStyle(Theme.rowSubtext)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+struct ProgressBar: View {
+    let current: Double
+    let duration: Double
+
+    var body: some View {
+        VStack(spacing: 3) {
+            GeometryReader { geo in
+                let fraction = duration > 0 ? min(1, max(0, current / duration)) : 0
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Theme.divider)
+                    Capsule().fill(Theme.selectionGradient).frame(width: geo.size.width * fraction)
+                }
+            }
+            .frame(height: 6)
+            HStack {
+                Text(Format.duration(current))
+                Spacer()
+                Text("-" + Format.duration(max(0, duration - current)))
+            }
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
+            .foregroundStyle(Theme.rowSubtext)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(Format.duration(current)) of \(Format.duration(duration))")
+    }
+}
+
+/// The relevance ring at the top of a pick's scorecard.
+struct ScorecardHeader: View {
+    let pick: Pick
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().stroke(Theme.divider, lineWidth: 6)
+                Circle()
+                    .trim(from: 0, to: CGFloat(pick.score ?? 0) / 100)
+                    .stroke(Theme.scoreColor(pick.score ?? 0), style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Text(pick.score.map { "\($0)" } ?? "–")
+                    .font(.system(size: 20, weight: .heavy, design: .rounded))
+                    .foregroundStyle(Theme.rowText)
+            }
+            .frame(width: 58, height: 58)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(pick.score.map(Format.verdict) ?? "Unscored")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Theme.scoreColor(pick.score ?? 0))
+                Text(pick.track.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.rowText)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 0.5) }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct BusyOverlay: View {
+    let message: String
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ProgressView().tint(Theme.selectionBottom).controlSize(.large)
+            Text(message)
+                .font(.system(size: 14, weight: .semibold))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(Theme.rowText)
+                .padding(.horizontal, 16)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.screen.opacity(0.94))
+    }
+}
+
+struct ToastView: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var player: PlayerController
+
+    var body: some View {
+        let message = model.toast ?? player.notice
+        Group {
+            if let message {
+                Text(message)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(Color.black.opacity(0.8)))
+                    .padding(8)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .task(id: message) {
+                        try? await Task.sleep(for: .seconds(3))
+                        if model.toast == message { model.toast = nil }
+                        if player.notice == message { player.notice = nil }
+                    }
+                    .onTapGesture {
+                        model.toast = nil
+                        player.notice = nil
+                    }
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: message)
+    }
+}

@@ -1,0 +1,106 @@
+name: Musie iOS
+
+on:
+  push:
+    branches: ["main", "claude/**"]
+    paths: ["musie/**", ".github/workflows/musie-ios.yml"]
+  pull_request:
+    paths: ["musie/**", ".github/workflows/musie-ios.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: musie-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server tests (Deno)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: musie/server/musie-api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Unit tests
+        run: deno test logic_test.ts
+      - name: Type-check the Edge Function
+        run: deno check index.ts
+
+  ios:
+    name: Build, test and package (unsigned .ipa)
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: musie/ios/Musie
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          latest=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$latest" ]; then sudo xcode-select -s "$latest"; fi
+          xcodebuild -version
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Pick a simulator
+        id: sim
+        run: |
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)["devices"]
+          runtimes = sorted((r for r in data if "iOS" in r), key=lambda r: [int(x) for x in r.split("iOS-")[-1].split("-")], reverse=True)
+          for r in runtimes:
+              for d in data[r]:
+                  if d["name"].startswith("iPhone"):
+                      print(d["udid"]); sys.exit(0)
+          ')
+          echo "Using simulator $udid"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project Musie.xcodeproj -scheme Musie \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee test.log | grep -E "error:|warning: unre|Test Case .*(passed|failed)|Executed|TEST (SUCCEEDED|FAILED)|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "TEST SUCCEEDED" test.log
+
+      - name: Build unsigned Release .ipa
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Musie.xcodeproj -scheme Musie -configuration Release \
+            -sdk iphoneos -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+          rm -rf Payload Musie.ipa
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Musie.app Payload/
+          zip -qry Musie.ipa Payload
+          ls -la Musie.ipa
+
+      - name: Report compiler errors
+        if: failure()
+        run: |
+          for f in test.log build.log; do
+            [ -f "$f" ] || continue
+            grep -E "error:|failed \(" "$f" | sort -u | head -40 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Musie-ipa
+          path: musie/ios/Musie/Musie.ipa
+          if-no-files-found: error

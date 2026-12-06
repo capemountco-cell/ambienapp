@@ -1,0 +1,414 @@
+// musie-api: the server side of the Musie iOS app. Keeps the OpenAI and YouTube Data API keys off
+// the phone, turns a mood into scored YouTube music picks, and stores playlists, history, likes and
+// scorecards in the `musie` schema.
+//
+// Secrets (Supabase Edge Function secrets): OPENAI_API_KEY, YOUTUBE_API_KEY.
+// Optional: OPENAI_MODEL (default gpt-5-mini), OPENAI_REASONING_EFFORT (default low; "none" to omit).
+// SUPABASE_DB_URL is provided by the Supabase runtime.
+//
+// Every request except /health and /register carries the device token from /register in
+// the X-Musie-Token header. Deployed with verify_jwt = false because of that.
+import postgres from "npm:postgres@3.4.5";
+import {
+  type Candidate,
+  cacheKey,
+  cleanText,
+  decodeEntities,
+  HttpError,
+  mergeCandidates,
+  moodFromLikes,
+  parseIsoDuration,
+  PLAN_PROMPT,
+  PLAN_SCHEMA,
+  RateLimiter,
+  sanitizePlan,
+  sanitizeScores,
+  SCORE_PROMPT,
+  SCORE_SCHEMA,
+  type Score,
+  type SearchPlan,
+} from "./logic.ts";
+
+const sql = postgres(Deno.env.get("SUPABASE_DB_URL") ?? "", { prepare: false, max: 3, idle_timeout: 20 });
+const aiLimiter = new RateLimiter(40, 3_600_000);
+const registerLimiter = new RateLimiter(20, 3_600_000);
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
+}
+
+async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function randomToken(): string {
+  const buf = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...buf)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+async function authenticate(req: Request): Promise<string> {
+  const token = req.headers.get("x-musie-token") ?? "";
+  if (token.length < 20) throw new HttpError(401, "Missing device token");
+  const rows = await sql`update musie.devices set last_seen_at = now() where token_hash = ${await sha256(token)} returning id`;
+  if (rows.length === 0) throw new HttpError(401, "Unknown device. Please reopen the app.");
+  return rows[0].id as string;
+}
+
+// ---------- OpenAI ----------
+
+async function openai(system: string, user: unknown, schema: Record<string, unknown>): Promise<unknown> {
+  const key = Deno.env.get("OPENAI_API_KEY");
+  if (!key) throw new HttpError(503, "Mood search is not configured on the server yet (missing OpenAI key).");
+  const effort = Deno.env.get("OPENAI_REASONING_EFFORT") ?? "low";
+  const request: Record<string, unknown> = {
+    model: Deno.env.get("OPENAI_MODEL") ?? "gpt-5-mini",
+    messages: [
+      { role: "system", content: system },
+      { role: "user", content: JSON.stringify(user) },
+    ],
+    response_format: { type: "json_schema", json_schema: schema },
+    max_completion_tokens: 6000,
+  };
+  if (effort !== "none") request.reasoning_effort = effort;
+  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify(request),
+    signal: AbortSignal.timeout(40_000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.error("openai error", res.status, data?.error?.message);
+    throw new HttpError(502, "The AI service is unavailable right now.");
+  }
+  try {
+    return JSON.parse(String(data?.choices?.[0]?.message?.content ?? ""));
+  } catch {
+    throw new HttpError(502, "The AI reply was not readable.");
+  }
+}
+
+// ---------- YouTube Data API v3 ----------
+
+async function youtube(path: string, params: Record<string, string>): Promise<Record<string, unknown>> {
+  const key = Deno.env.get("YOUTUBE_API_KEY");
+  if (!key) throw new HttpError(503, "YouTube search is not configured on the server yet (missing YouTube key).");
+  const url = new URL(`https://www.googleapis.com/youtube/v3/${path}`);
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  url.searchParams.set("key", key);
+  const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const reason = data?.error?.errors?.[0]?.reason ?? "";
+    console.error("youtube error", res.status, reason, data?.error?.message);
+    if (reason === "quotaExceeded") throw new HttpError(429, "Musie used up today's YouTube search quota. Try again tomorrow.");
+    throw new HttpError(502, "YouTube search failed.");
+  }
+  return data;
+}
+
+/** One YouTube query → embeddable music videos with durations. Cached for 24 hours. */
+async function searchYouTube(query: string): Promise<Candidate[]> {
+  const key = cacheKey(query);
+  const cached = await sql`select payload from musie.search_cache where cache_key = ${key} and created_at > now() - interval '24 hours'`;
+  if (cached.length > 0) return cached[0].payload as Candidate[];
+
+  const search = await youtube("search", {
+    part: "snippet",
+    q: query,
+    type: "video",
+    videoCategoryId: "10", // Music
+    videoEmbeddable: "true",
+    videoSyndicated: "true",
+    safeSearch: "moderate",
+    maxResults: "15",
+  });
+  const items = (search.items as Array<Record<string, any>> | undefined) ?? [];
+  const ids = items.map((i) => i.id?.videoId).filter((id): id is string => typeof id === "string");
+  if (ids.length === 0) return [];
+  const details = await youtube("videos", { part: "snippet,contentDetails,status", id: ids.join(",") });
+  const byId = new Map<string, Record<string, any>>();
+  for (const v of (details.items as Array<Record<string, any>> | undefined) ?? []) byId.set(v.id, v);
+
+  const candidates: Candidate[] = [];
+  for (const id of ids) {
+    const v = byId.get(id);
+    if (!v || v.status?.embeddable === false) continue;
+    const sn = v.snippet ?? {};
+    candidates.push({
+      videoId: id,
+      title: decodeEntities(cleanText(sn.title, 140)),
+      channel: decodeEntities(cleanText(sn.channelTitle, 80)),
+      description: cleanText(sn.description, 160),
+      thumbnailUrl: sn.thumbnails?.high?.url ?? sn.thumbnails?.medium?.url ?? sn.thumbnails?.default?.url ?? null,
+      durationSeconds: parseIsoDuration(v.contentDetails?.duration),
+      publishedAt: sn.publishedAt ?? null,
+    });
+  }
+  await sql`insert into musie.search_cache (cache_key, payload) values (${key}, ${sql.json(candidates)})
+            on conflict (cache_key) do update set payload = excluded.payload, created_at = now()`;
+  return candidates;
+}
+
+type Pick = { track: TrackDTO; scorecard: ScorecardDTO };
+type TrackDTO = { videoId: string; title: string; channel: string; thumbnailUrl: string | null; durationSeconds: number | null };
+type ScorecardDTO = { id: string; videoId: string; query: string; score: number; reasons: string[]; tags: string[]; createdAt: string };
+
+function trackDTO(r: Record<string, any>): TrackDTO {
+  return { videoId: r.video_id, title: r.title, channel: r.channel, thumbnailUrl: r.thumbnail_url, durationSeconds: r.duration_seconds };
+}
+
+function scorecardDTO(r: Record<string, any>): ScorecardDTO {
+  return { id: r.id, videoId: r.video_id, query: r.query, score: r.score, reasons: r.reasons, tags: r.mood_tags, createdAt: new Date(r.created_at).toISOString() };
+}
+
+async function saveTracks(candidates: Candidate[]) {
+  for (const c of candidates) {
+    await sql`insert into musie.tracks (video_id, title, channel, thumbnail_url, duration_seconds, published_at)
+              values (${c.videoId}, ${c.title}, ${c.channel}, ${c.thumbnailUrl}, ${c.durationSeconds}, ${c.publishedAt})
+              on conflict (video_id) do update set title = excluded.title, channel = excluded.channel,
+                thumbnail_url = excluded.thumbnail_url, duration_seconds = excluded.duration_seconds, updated_at = now()`;
+  }
+}
+
+/** The core flow: mood → AI search plan → YouTube → AI relevance scores → stored scorecards. */
+async function moodSearch(deviceId: string, mood: string, exclude: string[], round: number): Promise<{ plan: SearchPlan; picks: Pick[] }> {
+  if (!aiLimiter.allow(deviceId)) throw new HttpError(429, "That's a lot of searching. Take a breather and try again in a bit.");
+  const plan = sanitizePlan(
+    await openai(PLAN_PROMPT, round > 0 ? { mood, note: `Round ${round + 1}: suggest different artists than an earlier round.` } : { mood }, PLAN_SCHEMA),
+    mood,
+  );
+  const lists = await Promise.all(plan.queries.map((q) => searchYouTube(q)));
+  const candidates = mergeCandidates(lists, new Set(exclude), 24);
+  if (candidates.length === 0) return { plan, picks: [] };
+
+  const raw = await openai(
+    SCORE_PROMPT,
+    {
+      request: mood,
+      intendedSound: plan.interpretation,
+      videos: candidates.map((c) => ({ videoId: c.videoId, title: c.title, channel: c.channel, minutes: c.durationSeconds ? Math.round(c.durationSeconds / 6) / 10 : null, description: c.description })),
+    },
+    SCORE_SCHEMA,
+  );
+  const scores: Score[] = sanitizeScores(raw, candidates);
+  await saveTracks(candidates);
+  const byId = new Map(candidates.map((c) => [c.videoId, c]));
+
+  const picks: Pick[] = [];
+  for (const s of scores) {
+    const c = byId.get(s.videoId)!;
+    const [row] = await sql`insert into musie.scorecards (device_id, query, video_id, score, reasons, mood_tags)
+                            values (${deviceId}, ${mood}, ${s.videoId}, ${s.score}, ${s.reasons}, ${s.tags.length ? s.tags : plan.moodTags})
+                            returning *`;
+    picks.push({
+      track: { videoId: c.videoId, title: c.title, channel: c.channel, thumbnailUrl: c.thumbnailUrl, durationSeconds: c.durationSeconds },
+      scorecard: scorecardDTO(row),
+    });
+  }
+  return { plan, picks };
+}
+
+// ---------- Playlists ----------
+
+async function playlistSummaries(deviceId: string) {
+  const rows = await sql`select p.*, (select count(*) from musie.playlist_items i where i.playlist_id = p.id)::int as track_count
+                         from musie.playlists p where p.device_id = ${deviceId} order by p.updated_at desc limit 200`;
+  return rows.map((p) => ({
+    id: p.id, name: p.name, mood: p.mood, description: p.description, isGenerated: p.is_generated,
+    trackCount: p.track_count, updatedAt: new Date(p.updated_at).toISOString(),
+  }));
+}
+
+async function playlistDetail(deviceId: string, id: string) {
+  const [p] = await sql`select * from musie.playlists where id = ${id} and device_id = ${deviceId}`;
+  if (!p) throw new HttpError(404, "Playlist not found");
+  const items = await sql`select t.*, s.id as s_id, s.query as s_query, s.score as s_score, s.reasons as s_reasons, s.mood_tags as s_tags, s.created_at as s_created
+                          from musie.playlist_items i join musie.tracks t on t.video_id = i.video_id
+                          left join musie.scorecards s on s.id = i.scorecard_id
+                          where i.playlist_id = ${id} order by i.position`;
+  return {
+    id: p.id, name: p.name, mood: p.mood, description: p.description, isGenerated: p.is_generated,
+    trackCount: items.length, updatedAt: new Date(p.updated_at).toISOString(),
+    items: items.map((r) => ({
+      track: trackDTO(r),
+      scorecard: r.s_id
+        ? scorecardDTO({ id: r.s_id, video_id: r.video_id, query: r.s_query, score: r.s_score, reasons: r.s_reasons, mood_tags: r.s_tags, created_at: r.s_created })
+        : null,
+    })),
+  };
+}
+
+async function createPlaylist(deviceId: string, name: string, mood: string, description: string, generated: boolean, items: { videoId: string; scorecardId: string | null }[]) {
+  return await sql.begin(async (tx) => {
+    const [p] = await tx`insert into musie.playlists (device_id, name, mood, description, is_generated)
+                         values (${deviceId}, ${name}, ${mood}, ${description}, ${generated}) returning id`;
+    let position = 0;
+    for (const it of items) {
+      await tx`insert into musie.playlist_items (playlist_id, video_id, position, scorecard_id)
+               select ${p.id}, ${it.videoId}, ${position}, s.id
+               from musie.tracks t left join musie.scorecards s on s.id = ${it.scorecardId} and s.device_id = ${deviceId}
+               where t.video_id = ${it.videoId}
+               on conflict do nothing`;
+      position++;
+    }
+    return p.id as string;
+  });
+}
+
+async function generatePlaylist(deviceId: string, requested: string) {
+  let mood = cleanText(requested, 200);
+  let fromLikes = false;
+  if (!mood) {
+    const liked = await sql`select t.title from musie.likes l join musie.tracks t on t.video_id = l.video_id
+                            where l.device_id = ${deviceId} order by l.created_at desc limit 5`;
+    const recent = liked.length > 0 ? liked : await sql`select t.title from musie.history h join musie.tracks t on t.video_id = h.video_id
+                            where h.device_id = ${deviceId} order by h.played_at desc limit 5`;
+    mood = moodFromLikes(recent.map((r) => r.title as string)) ?? "";
+    fromLikes = true;
+    if (!mood) throw new HttpError(400, "Like or play a few songs first, or give the mix a mood.");
+  }
+  const { plan, picks } = await moodSearch(deviceId, mood, [], 0);
+  const good = picks.filter((p) => p.scorecard.score >= 55).slice(0, 15);
+  const chosen = good.length >= 5 ? good : picks.slice(0, 10);
+  if (chosen.length === 0) throw new HttpError(404, "Couldn't find songs for that mood. Try different words.");
+  const name = fromLikes ? `Your Mix: ${plan.playlistName}`.slice(0, 48) : plan.playlistName;
+  const id = await createPlaylist(deviceId, name, fromLikes ? "From your likes" : mood, plan.interpretation, true,
+    chosen.map((p) => ({ videoId: p.track.videoId, scorecardId: p.scorecard.id })));
+  return await playlistDetail(deviceId, id);
+}
+
+// ---------- Router ----------
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+
+function videoId(value: unknown): string {
+  const id = String(value ?? "");
+  if (!VIDEO_ID.test(id)) throw new HttpError(400, "Invalid video id");
+  return id;
+}
+
+async function route(req: Request): Promise<Response> {
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/^.*\/musie-api/, "") || "/";
+  const method = req.method;
+  const body: Record<string, any> = method === "POST" || method === "PUT" ? await req.json().catch(() => ({})) : {};
+
+  if (method === "GET" && path === "/health") {
+    let database = false;
+    try {
+      await sql`select 1 from musie.devices limit 1`;
+      database = true;
+    } catch (e) {
+      console.error("health db", e);
+    }
+    return json({ ok: true, database, openai: Boolean(Deno.env.get("OPENAI_API_KEY")), youtube: Boolean(Deno.env.get("YOUTUBE_API_KEY")) });
+  }
+
+  if (method === "POST" && path === "/register") {
+    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
+    if (!registerLimiter.allow(ip)) throw new HttpError(429, "Too many sign-ups from this network.");
+    const token = randomToken();
+    const [row] = await sql`insert into musie.devices (token_hash) values (${await sha256(token)}) returning id`;
+    return json({ deviceId: row.id, token });
+  }
+
+  const deviceId = await authenticate(req);
+
+  if (method === "POST" && path === "/search") {
+    const mood = cleanText(body.query, 200);
+    if (mood.length < 2) throw new HttpError(400, "Type a mood, a scene or a song.");
+    const exclude = Array.isArray(body.exclude) ? body.exclude.map(String).filter((id: string) => VIDEO_ID.test(id)).slice(0, 200) : [];
+    const round = Math.max(0, Math.min(10, Number(body.round) || 0));
+    const { plan, picks } = await moodSearch(deviceId, mood, exclude, round);
+    return json({ query: mood, interpretation: plan.interpretation, playlistName: plan.playlistName, moodTags: plan.moodTags, picks });
+  }
+
+  if (method === "GET" && path === "/playlists") return json({ playlists: await playlistSummaries(deviceId) });
+
+  if (method === "POST" && path === "/playlists") {
+    const name = cleanText(body.name, 48);
+    if (!name) throw new HttpError(400, "Give the playlist a name.");
+    const items = Array.isArray(body.items) ? body.items.slice(0, 200).map((i: Record<string, unknown>) => ({
+      videoId: videoId(i.videoId),
+      scorecardId: typeof i.scorecardId === "string" && UUID.test(i.scorecardId) ? i.scorecardId : null,
+    })) : [];
+    const id = await createPlaylist(deviceId, name, cleanText(body.mood, 200), cleanText(body.description, 300), false, items);
+    return json(await playlistDetail(deviceId, id));
+  }
+
+  if (method === "POST" && path === "/playlists/generate") return json(await generatePlaylist(deviceId, String(body.mood ?? "")));
+
+  const playlistMatch = /^\/playlists\/([0-9a-f-]{36})$/i.exec(path);
+  if (playlistMatch) {
+    const id = playlistMatch[1]!;
+    if (method === "GET") return json(await playlistDetail(deviceId, id));
+    if (method === "DELETE") {
+      await sql`delete from musie.playlists where id = ${id} and device_id = ${deviceId}`;
+      return json({ ok: true });
+    }
+  }
+
+  if (method === "POST" && path === "/history") {
+    const id = videoId(body.videoId);
+    const scorecardId = typeof body.scorecardId === "string" && UUID.test(body.scorecardId) ? body.scorecardId : null;
+    await sql`insert into musie.history (device_id, video_id, query, scorecard_id)
+              select ${deviceId}, ${id}, ${cleanText(body.query, 200) || null}, (select s.id from musie.scorecards s where s.id = ${scorecardId} and s.device_id = ${deviceId})
+              where exists (select 1 from musie.tracks where video_id = ${id})`;
+    return json({ ok: true });
+  }
+
+  if (method === "GET" && path === "/history") {
+    const rows = await sql`select distinct on (h.video_id) h.played_at, h.query, t.*, s.id as s_id, s.query as s_query, s.score as s_score, s.reasons as s_reasons, s.mood_tags as s_tags, s.created_at as s_created
+                           from musie.history h join musie.tracks t on t.video_id = h.video_id
+                           left join musie.scorecards s on s.id = h.scorecard_id
+                           where h.device_id = ${deviceId} order by h.video_id, h.played_at desc`;
+    rows.sort((a, b) => +new Date(b.played_at) - +new Date(a.played_at));
+    return json({
+      items: rows.slice(0, 100).map((r) => ({
+        playedAt: new Date(r.played_at).toISOString(),
+        track: trackDTO(r),
+        scorecard: r.s_id ? scorecardDTO({ id: r.s_id, video_id: r.video_id, query: r.s_query, score: r.s_score, reasons: r.s_reasons, mood_tags: r.s_tags, created_at: r.s_created }) : null,
+      })),
+    });
+  }
+
+  if (method === "GET" && path === "/likes") {
+    const rows = await sql`select t.*, l.created_at as liked_at from musie.likes l join musie.tracks t on t.video_id = l.video_id
+                           where l.device_id = ${deviceId} order by l.created_at desc limit 500`;
+    return json({ items: rows.map((r) => ({ likedAt: new Date(r.liked_at).toISOString(), track: trackDTO(r) })) });
+  }
+
+  if (method === "POST" && path === "/likes") {
+    const id = videoId(body.videoId);
+    if (body.liked === false) {
+      await sql`delete from musie.likes where device_id = ${deviceId} and video_id = ${id}`;
+    } else {
+      await sql`insert into musie.likes (device_id, video_id) select ${deviceId}, ${id}
+                where exists (select 1 from musie.tracks where video_id = ${id}) on conflict do nothing`;
+    }
+    return json({ ok: true, liked: body.liked !== false });
+  }
+
+  if (method === "GET" && path === "/scorecards") {
+    const rows = await sql`select * from musie.scorecards where device_id = ${deviceId} order by created_at desc limit 100`;
+    return json({ items: rows.map(scorecardDTO) });
+  }
+
+  throw new HttpError(404, "Not found");
+}
+
+Deno.serve(async (req) => {
+  try {
+    return await route(req);
+  } catch (e) {
+    if (e instanceof HttpError) return json({ error: e.message }, e.status);
+    console.error(e);
+    return json({ error: "Server error" }, 500);
+  }
+});
