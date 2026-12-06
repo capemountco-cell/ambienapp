@@ -319,7 +319,7 @@ final class AppModel: ObservableObject {
                 })
             }
             rows += p.items.enumerated().map { i, item in
-                Row(id: item.id, title: item.track.title, subtitle: item.track.channel, trailing: item.score.map { .score($0) } ?? .none) { [weak self] in
+                Row(id: item.id, title: item.track.title, subtitle: item.track.channel, trailing: item.score.map { Row.Trailing.score($0) } ?? Row.Trailing.none) { [weak self] in
                     self?.play(p.items, at: i, mode: .sequential, query: nil)
                 }
             }
@@ -343,7 +343,7 @@ final class AppModel: ObservableObject {
                 return [Row(id: "empty", title: "Nothing played yet", subtitle: "Songs you play show up here")]
             }
             return history.map { h in
-                Row(id: h.track.videoId, title: h.track.title, subtitle: h.scorecard.map { "“\($0.query)”" } ?? h.track.channel, trailing: h.scorecard.map { .score($0.score) } ?? .none) { [weak self] in
+                Row(id: h.track.videoId, title: h.track.title, subtitle: h.scorecard.map { "“\($0.query)”" } ?? h.track.channel, trailing: h.scorecard.map { Row.Trailing.score($0.score) } ?? Row.Trailing.none) { [weak self] in
                     self?.play([h.pick], at: 0, mode: .relevance, query: h.scorecard?.query)
                 }
             }
@@ -367,7 +367,7 @@ final class AppModel: ObservableObject {
                     self.objectWillChange.send()
                 },
                 Row(id: "server", title: "Server", subtitle: health?.summary ?? "Checking…", trailing: .text("Refresh")) { [weak self] in
-                    Task { await self?.refreshHealth() }
+                    _ = Task { await self?.refreshHealth() }
                 },
                 Row(id: "clear", title: "Clear Recent Searches") { [weak self] in
                     guard let self else { return }

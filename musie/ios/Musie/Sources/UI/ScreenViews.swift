@@ -367,7 +367,7 @@ struct ScorecardHeader: View {
                     .trim(from: 0, to: CGFloat(pick.score ?? 0) / 100)
                     .stroke(Theme.scoreColor(pick.score ?? 0), style: StrokeStyle(lineWidth: 6, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                Text(pick.score.map(String.init) ?? "–")
+                Text(pick.score.map { "\($0)" } ?? "–")
                     .font(.system(size: 20, weight: .heavy, design: .rounded))
                     .foregroundStyle(Theme.rowText)
             }
