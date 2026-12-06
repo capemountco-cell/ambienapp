@@ -78,7 +78,9 @@ final class WheelMathTests: XCTestCase {
         XCTAssertEqual(acc.add(10), 1)
         XCTAssertEqual(acc.residual, 2, accuracy: 0.001)
         XCTAssertEqual(acc.add(-40), -2)
-        XCTAssertEqual(acc.add(54), 3)
+        XCTAssertEqual(acc.residual, -2, accuracy: 0.001)
+        XCTAssertEqual(acc.add(56), 3)
+        XCTAssertEqual(acc.residual, 0, accuracy: 0.001)
         acc.reset()
         XCTAssertEqual(acc.residual, 0)
     }
@@ -244,6 +246,19 @@ final class PersistenceTests: XCTestCase {
         XCTAssertEqual(settings.threshold, 50)
         XCTAssertEqual(Settings(defaults: defaults).threshold, 50)
     }
+
+    func testThemeDefaultsCyclesAndPersists() {
+        let defaults = UserDefaults(suiteName: "musie-tests-\(UUID().uuidString)")!
+        let settings = Settings(defaults: defaults)
+        XCTAssertEqual(settings.theme, .classic)
+        XCTAssertEqual(BodyTheme.allCases.count, 7)
+        settings.cycleTheme()
+        XCTAssertEqual(settings.theme, .lime)
+        XCTAssertEqual(Settings(defaults: defaults).theme, .lime)
+        settings.theme = .sunshine
+        settings.cycleTheme()
+        XCTAssertEqual(settings.theme, .classic)
+    }
 }
 
 // MARK: Navigation
@@ -256,6 +271,15 @@ final class AppModelTests: XCTestCase {
         let settings = Settings(defaults: UserDefaults(suiteName: "musie-tests-\(UUID().uuidString)")!)
         Haptics.enabled = false
         return (AppModel(api: api, settings: settings, store: LocalStore(url: url)), api)
+    }
+
+    func testCanGoBackOnlyBelowHome() {
+        let (model, _) = makeModel()
+        XCTAssertFalse(model.canGoBack)
+        model.push(.settings)
+        XCTAssertTrue(model.canGoBack)
+        model.menu()
+        XCTAssertFalse(model.canGoBack)
     }
 
     func testWheelMovesSelectionWithinBounds() {

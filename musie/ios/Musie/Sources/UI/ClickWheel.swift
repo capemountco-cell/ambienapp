@@ -4,6 +4,8 @@ import SwiftUI
 struct ClickWheel: View {
     let diameter: CGFloat
     let isPlaying: Bool
+    /// False on the home screen, where MENU has nowhere to go: it answers with a soft tap instead.
+    var canGoBack = true
     var onScroll: (Int) -> Void
     var onMenu: () -> Void
     var onNext: () -> Void
@@ -16,6 +18,11 @@ struct ClickWheel: View {
     @State private var travelled: Double = 0
     @State private var pressedZone: WheelZone?
     @State private var centerPressed = false
+    /// Where the thumb is on the ring while scrolling, for the violet arc that follows it.
+    @State private var arcAngle: Double?
+
+    /// Length of the scroll arc as a fraction of the circle (about 25°).
+    private static let arcLength = 0.07
 
     private var radius: CGFloat { diameter / 2 }
     private var centerDiameter: CGFloat { diameter * 0.38 }
@@ -34,6 +41,7 @@ struct ClickWheel: View {
             .fill(LinearGradient(colors: [Theme.wheelTop, Theme.wheelBottom], startPoint: .top, endPoint: .bottom))
             .overlay(Circle().stroke(Theme.wheelEdge, lineWidth: 1))
             .overlay(zoneHighlight)
+            .overlay(scrollArc)
             .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
             .contentShape(Circle())
             .gesture(dragGesture)
@@ -54,11 +62,27 @@ struct ClickWheel: View {
         if let zone = pressedZone, let angle = Self.angle(for: zone) {
             Circle()
                 .trim(from: 0, to: 0.25)
-                .stroke(Color.black.opacity(0.06), lineWidth: radius - centerDiameter / 2)
+                .stroke(Theme.selectionBottom.opacity(0.12), lineWidth: radius - centerDiameter / 2)
                 .rotationEffect(.degrees(angle - 90 - 45))
                 .padding((radius - centerDiameter / 2) / 2)
                 .allowsHitTesting(false)
         }
+    }
+
+    private var scrollArc: some View {
+        Circle()
+            .trim(from: 0, to: Self.arcLength)
+            .stroke(Theme.selectionTop.opacity(0.9), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+            .frame(width: diameter * 0.8, height: diameter * 0.8)
+            // Trim starts at 3 o'clock; WheelMath's 0° is 12 o'clock. Centre the arc on the thumb.
+            .rotationEffect(.degrees((arcAngle ?? 0) - 90 - Self.arcLength * 180))
+            .opacity(arcAngle == nil ? 0 : 1)
+            .animation(.easeOut(duration: 0.2), value: arcAngle == nil)
+            .allowsHitTesting(false)
+    }
+
+    private func labelColor(_ zone: WheelZone) -> Color {
+        pressedZone == zone ? Theme.selectionBottom : Theme.wheelLabel
     }
 
     private static func angle(for zone: WheelZone) -> Double? {
@@ -75,20 +99,24 @@ struct ClickWheel: View {
         let inset = (radius - centerDiameter / 2) / 2
         return ZStack {
             Text("MENU")
-                .font(.system(size: 15, weight: .bold, design: .rounded))
+                .font(.system(size: 14, weight: .bold, design: .rounded))
                 .tracking(1.5)
+                .foregroundStyle(labelColor(.menu))
                 .offset(y: -(radius - inset))
             Image(systemName: "forward.end.alt.fill")
-                .font(.system(size: 17, weight: .bold))
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(labelColor(.next))
                 .offset(x: radius - inset)
             Image(systemName: "backward.end.alt.fill")
-                .font(.system(size: 17, weight: .bold))
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(labelColor(.previous))
                 .offset(x: -(radius - inset))
             Image(systemName: "playpause.fill")
-                .font(.system(size: 17, weight: .bold))
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(labelColor(.playPause))
                 .offset(y: radius - inset)
         }
-        .foregroundStyle(Theme.wheelLabel)
+        .animation(.easeOut(duration: 0.09), value: pressedZone)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -97,12 +125,27 @@ struct ClickWheel: View {
         Circle()
             .fill(LinearGradient(colors: centerPressed ? [Theme.centerBottom, Theme.centerTop] : [Theme.centerTop, Theme.centerBottom], startPoint: .top, endPoint: .bottom))
             .overlay(Circle().stroke(Theme.wheelEdge, lineWidth: 1))
+            .overlay(
+                // Inner shadow while held, so the button looks pushed in.
+                Circle()
+                    .stroke(Color.black.opacity(centerPressed ? 0.16 : 0), lineWidth: 5)
+                    .blur(radius: 3)
+                    .offset(y: 1.5)
+                    .mask(Circle())
+            )
             .shadow(color: .black.opacity(centerPressed ? 0.02 : 0.10), radius: 2, y: 1)
             .frame(width: centerDiameter, height: centerDiameter)
+            .scaleEffect(centerPressed ? 0.95 : 1)
+            .animation(.easeOut(duration: 0.08), value: centerPressed)
             .contentShape(Circle())
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { _ in centerPressed = true }
+                    .onChanged { _ in
+                        if !centerPressed {
+                            centerPressed = true
+                            Haptics.select()
+                        }
+                    }
                     .onEnded { value in
                         centerPressed = false
                         if hypot(value.translation.width, value.translation.height) < centerDiameter / 2 { onSelect() }
@@ -112,6 +155,18 @@ struct ClickWheel: View {
             .accessibilityLabel("Select")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { onSelect() }
+    }
+
+    /// A ring button's tap. It plays when the tap is confirmed rather than on touch-down, because
+    /// every scroll also starts on one of the buttons; the violet highlight shows at once instead.
+    private func tapHaptic(for zone: WheelZone) {
+        switch zone {
+        case .menu:
+            if canGoBack { Haptics.press() } else { Haptics.nothing() }
+        case .next, .previous, .playPause: Haptics.press()
+        case .center: Haptics.select()
+        case .outside: break
+        }
     }
 
     private var dragGesture: some Gesture {
@@ -124,6 +179,7 @@ struct ClickWheel: View {
                     accumulator.reset()
                     lastAngle = WheelMath.angle(of: value.startLocation, center: center)
                     pressedZone = WheelMath.zone(of: value.startLocation, center: center, outerRadius: Double(radius), innerRadius: Double(centerDiameter / 2))
+                    Haptics.prepare()
                 }
                 let angle = WheelMath.angle(of: value.location, center: center)
                 // Ignore the jitter right at the hub where angles are unstable.
@@ -131,7 +187,10 @@ struct ClickWheel: View {
                 let delta = WheelMath.delta(from: last, to: angle)
                 lastAngle = angle
                 travelled += abs(delta)
-                if travelled > 12 { pressedZone = nil }
+                if travelled > 12 {
+                    pressedZone = nil
+                    arcAngle = angle
+                }
                 let steps = accumulator.add(delta)
                 if steps != 0 { onScroll(steps) }
             }
@@ -139,11 +198,14 @@ struct ClickWheel: View {
                 defer {
                     lastAngle = nil
                     pressedZone = nil
+                    arcAngle = nil
                 }
                 let moved = hypot(value.translation.width, value.translation.height)
                 guard travelled < 12, moved < 14 else { return }
                 let center = CGPoint(x: radius, y: radius)
-                switch WheelMath.zone(of: value.startLocation, center: center, outerRadius: Double(radius), innerRadius: Double(centerDiameter / 2)) {
+                let zone = WheelMath.zone(of: value.startLocation, center: center, outerRadius: Double(radius), innerRadius: Double(centerDiameter / 2))
+                tapHaptic(for: zone)
+                switch zone {
                 case .menu: onMenu()
                 case .next: onNext()
                 case .previous: onPrevious()

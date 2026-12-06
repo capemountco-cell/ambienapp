@@ -14,6 +14,36 @@ enum Theme {
     static let bodyTop = color(light: 0xF6F4F0, dark: 0x3A3A3E)
     static let bodyBottom = color(light: 0xE2DFD9, dark: 0x1F1F22)
     static let bodyEdge = color(light: 0xCFCBC4, dark: 0x0E0E10)
+    static let bodyMiddle = color(light: 0xECE9E4, dark: 0x2C2C30)
+
+    /// Three top-to-bottom stops for the body backdrop. Neon themes run from a saturated colour into a
+    /// bright glow in light mode, and from a deep shade up to the neon in dark mode.
+    static func bodyGradient(_ theme: BodyTheme) -> [Color] {
+        switch theme {
+        case .classic:
+            return [bodyTop, bodyMiddle, bodyBottom]
+        case .lime:
+            return neon(light: (0x3FCB2E, 0x7FE65A, 0xD8FBC4), dark: (0x0F3D0C, 0x2E9E23, 0x7FE65A))
+        case .electric:
+            return neon(light: (0x1F8BFF, 0x5CB6FF, 0xCDEBFF), dark: (0x082A5C, 0x1F6FE0, 0x5CB6FF))
+        case .hotPink:
+            return neon(light: (0xFF2E93, 0xFF6FB5, 0xFFD3E8), dark: (0x4A0628, 0xD01F78, 0xFF6FB5))
+        case .tangerine:
+            return neon(light: (0xFF7A00, 0xFFA640, 0xFFE2BF), dark: (0x4A2200, 0xE06A00, 0xFFA640))
+        case .ultraviolet:
+            return neon(light: (0x8F3CFF, 0xB077FF, 0xE6D6FF), dark: (0x24074F, 0x7A2FE6, 0xB077FF))
+        case .sunshine:
+            return neon(light: (0xFFD000, 0xFFE34D, 0xFFF6C2), dark: (0x4A3B00, 0xD9AE00, 0xFFE34D))
+        }
+    }
+
+    private static func neon(light: (UInt32, UInt32, UInt32), dark: (UInt32, UInt32, UInt32)) -> [Color] {
+        [
+            color(light: light.0, dark: dark.0),
+            color(light: light.1, dark: dark.1),
+            color(light: light.2, dark: dark.2),
+        ]
+    }
 
     // Screen
     static let bezel = color(light: 0x1B1B1D, dark: 0x050506)
@@ -65,18 +95,51 @@ extension UIColor {
     }
 }
 
+/// Every wheel action has its own feel: a tick per row, a light tap for ring buttons, a firmer tap
+/// for select, a bump at the end of a list and a soft tap when there is nothing to go back to.
 enum Haptics {
     private static let selection = UISelectionFeedbackGenerator()
-    private static let impact = UIImpactFeedbackGenerator(style: .light)
+    private static let light = UIImpactFeedbackGenerator(style: .light)
+    private static let medium = UIImpactFeedbackGenerator(style: .medium)
+    private static let rigid = UIImpactFeedbackGenerator(style: .rigid)
+    private static let soft = UIImpactFeedbackGenerator(style: .soft)
     static var enabled = true
 
+    /// Wakes the Taptic Engine on touch-down so the first tick isn't late.
+    static func prepare() {
+        guard enabled else { return }
+        selection.prepare()
+        light.prepare()
+        medium.prepare()
+    }
+
+    /// The highlight moved one row (or scrubbing moved 5 s).
     static func tick() {
         guard enabled else { return }
         selection.selectionChanged()
     }
 
+    /// MENU, previous, next or play/pause touched.
     static func press() {
         guard enabled else { return }
-        impact.impactOccurred()
+        light.impactOccurred()
+    }
+
+    /// The centre button pressed.
+    static func select() {
+        guard enabled else { return }
+        medium.impactOccurred()
+    }
+
+    /// The wheel tried to scroll past the top or bottom of a list.
+    static func edge() {
+        guard enabled else { return }
+        rigid.impactOccurred(intensity: 0.6)
+    }
+
+    /// MENU at the top level: nothing to go back to.
+    static func nothing() {
+        guard enabled else { return }
+        soft.impactOccurred(intensity: 0.7)
     }
 }
