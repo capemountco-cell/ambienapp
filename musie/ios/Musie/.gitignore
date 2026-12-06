@@ -1,0 +1,5 @@
+Musie.xcodeproj/
+Generated/
+build/
+*.ipa
+Payload/

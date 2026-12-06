@@ -1,0 +1,166 @@
+import Foundation
+
+struct APIError: LocalizedError, Equatable {
+    let status: Int
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// Everything the app asks of the musie-api server. A protocol so tests and previews can fake it.
+protocol MusieAPI: Sendable {
+    func search(query: String, exclude: [String], round: Int) async throws -> SearchResponse
+    func playlists() async throws -> [PlaylistSummary]
+    func playlist(id: String) async throws -> PlaylistDetail
+    func createPlaylist(name: String, mood: String, description: String, picks: [Pick]) async throws -> PlaylistDetail
+    func generatePlaylist(mood: String?) async throws -> PlaylistDetail
+    func deletePlaylist(id: String) async throws
+    func logPlay(_ pick: Pick, query: String?) async throws
+    func history() async throws -> [HistoryItem]
+    func likes() async throws -> [LikeItem]
+    func setLiked(_ liked: Bool, videoId: String) async throws
+    func health() async throws -> ServerHealth
+}
+
+protocol TokenStore: Sendable {
+    func load() -> String?
+    func save(_ token: String?)
+}
+
+/// Talks to the Supabase Edge Function. The phone holds only an anonymous device token; the
+/// OpenAI and YouTube keys never leave the server.
+actor HTTPMusieAPI: MusieAPI {
+    private let baseURL: URL
+    private let session: URLSession
+    private let tokens: TokenStore
+    private var registering: Task<String, Error>?
+
+    init(baseURL: URL, session: URLSession = .shared, tokens: TokenStore) {
+        self.baseURL = baseURL
+        self.session = session
+        self.tokens = tokens
+    }
+
+    // MARK: Endpoints
+
+    func search(query: String, exclude: [String], round: Int) async throws -> SearchResponse {
+        try await send("POST", "/search", body: ["query": query, "exclude": exclude, "round": round])
+    }
+
+    func playlists() async throws -> [PlaylistSummary] {
+        struct Wrapper: Decodable { let playlists: [PlaylistSummary] }
+        let w: Wrapper = try await send("GET", "/playlists")
+        return w.playlists
+    }
+
+    func playlist(id: String) async throws -> PlaylistDetail {
+        try await send("GET", "/playlists/\(id)")
+    }
+
+    func createPlaylist(name: String, mood: String, description: String, picks: [Pick]) async throws -> PlaylistDetail {
+        let items: [[String: Any]] = picks.map { p in
+            var item: [String: Any] = ["videoId": p.track.videoId]
+            if let s = p.scorecard { item["scorecardId"] = s.id }
+            return item
+        }
+        return try await send("POST", "/playlists", body: ["name": name, "mood": mood, "description": description, "items": items])
+    }
+
+    func generatePlaylist(mood: String?) async throws -> PlaylistDetail {
+        try await send("POST", "/playlists/generate", body: ["mood": mood ?? ""])
+    }
+
+    func deletePlaylist(id: String) async throws {
+        let _: OK = try await send("DELETE", "/playlists/\(id)")
+    }
+
+    func logPlay(_ pick: Pick, query: String?) async throws {
+        var body: [String: Any] = ["videoId": pick.track.videoId]
+        if let s = pick.scorecard { body["scorecardId"] = s.id }
+        if let query { body["query"] = query }
+        let _: OK = try await send("POST", "/history", body: body)
+    }
+
+    func history() async throws -> [HistoryItem] {
+        struct Wrapper: Decodable { let items: [HistoryItem] }
+        let w: Wrapper = try await send("GET", "/history")
+        return w.items
+    }
+
+    func likes() async throws -> [LikeItem] {
+        struct Wrapper: Decodable { let items: [LikeItem] }
+        let w: Wrapper = try await send("GET", "/likes")
+        return w.items
+    }
+
+    func setLiked(_ liked: Bool, videoId: String) async throws {
+        let _: OK = try await send("POST", "/likes", body: ["videoId": videoId, "liked": liked])
+    }
+
+    func health() async throws -> ServerHealth {
+        try await send("GET", "/health", authenticated: false)
+    }
+
+    // MARK: Plumbing
+
+    private struct OK: Decodable {}
+    private struct ErrorBody: Decodable { let error: String }
+    private struct Registration: Decodable { let token: String }
+
+    func makeRequest(_ method: String, _ path: String, body: [String: Any]?, token: String?) throws -> URLRequest {
+        var request = URLRequest(url: baseURL.appendingPathComponent(String(path.dropFirst())))
+        request.httpMethod = method
+        request.timeoutInterval = 60
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token { request.setValue(token, forHTTPHeaderField: "X-Musie-Token") }
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        return request
+    }
+
+    private func send<T: Decodable>(_ method: String, _ path: String, body: [String: Any]? = nil, authenticated: Bool = true) async throws -> T {
+        let token = authenticated ? try await deviceToken() : nil
+        do {
+            return try await perform(try makeRequest(method, path, body: body, token: token))
+        } catch let error as APIError where error.status == 401 && authenticated {
+            // The server forgot this device (or the token was revoked): register again once.
+            tokens.save(nil)
+            let fresh = try await deviceToken()
+            return try await perform(try makeRequest(method, path, body: body, token: fresh))
+        }
+    }
+
+    private func perform<T: Decodable>(_ request: URLRequest) async throws -> T {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw APIError(status: 0, message: "Can't reach Musie right now. Check your connection.")
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let message = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error ?? "Something went wrong (\(status))."
+            throw APIError(status: status, message: message)
+        }
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw APIError(status: status, message: "Musie got an unexpected reply from the server.")
+        }
+    }
+
+    private func deviceToken() async throws -> String {
+        if let token = tokens.load() { return token }
+        if let registering { return try await registering.value }
+        let task = Task { () throws -> String in
+            let reg: Registration = try await perform(try makeRequest("POST", "/register", body: [:], token: nil))
+            tokens.save(reg.token)
+            return reg.token
+        }
+        registering = task
+        defer { registering = nil }
+        return try await task.value
+    }
+}
