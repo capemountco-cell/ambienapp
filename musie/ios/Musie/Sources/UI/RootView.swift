@@ -8,7 +8,8 @@ struct RootView: View {
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            let wheel = min(width * 0.72, geo.size.height * 0.37, 300)
+            // Sized so the wheel sits balanced under the screen: equal space above and below it.
+            let wheel = min(width * 0.62, geo.size.height * 0.31, 250)
             VStack(spacing: 0) {
                 DeviceScreen(model: model, player: player)
                     .padding(.horizontal, 16)
@@ -17,6 +18,7 @@ struct RootView: View {
                 ClickWheel(
                     diameter: wheel,
                     isPlaying: player.state == .playing,
+                    canGoBack: model.canGoBack,
                     onScroll: { model.scroll(by: $0) },
                     onMenu: { model.menu() },
                     onNext: { model.next() },

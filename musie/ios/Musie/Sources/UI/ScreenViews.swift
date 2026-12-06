@@ -9,7 +9,7 @@ struct DeviceScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TitleBar(title: model.screen.title, state: player.state, hasTrack: player.current != nil)
+            TitleBar(title: model.screen.title, isHome: model.screen == .main, state: player.state, hasTrack: player.current != nil)
             if player.current != nil {
                 PlayerDock(player: player) { model.player.stop() }
             }
@@ -50,6 +50,8 @@ struct DeviceScreen: View {
 
 struct TitleBar: View {
     let title: String
+    /// On the home screen the Musie logo takes the centre; inside a menu the screen's name does.
+    let isHome: Bool
     let state: PlaybackState
     let hasTrack: Bool
 
@@ -60,15 +62,21 @@ struct TitleBar: View {
                 .opacity(hasTrack ? 1 : 0)
                 .frame(width: 28, alignment: .leading)
             Spacer(minLength: 0)
-            Text(title)
-                .font(.system(size: 15, weight: .semibold))
-                .lineLimit(1)
-                .truncationMode(.tail)
+            if isHome {
+                Text("musie")
+                    .font(.system(size: 18, weight: .heavy, design: .rounded))
+                    .tracking(-0.3)
+                    .foregroundStyle(Theme.selectionBottom)
+                    .accessibilityLabel("Musie")
+            } else {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
             Spacer(minLength: 0)
-            Text("musie")
-                .font(.system(size: 11, weight: .heavy, design: .rounded))
-                .foregroundStyle(Theme.selectionBottom)
-                .frame(width: 40, alignment: .trailing)
+            // Mirrors the play indicator's width so the centre item is truly centred.
+            Color.clear.frame(width: 28, height: 1)
         }
         .foregroundStyle(Theme.titleText)
         .padding(.horizontal, 10)

@@ -273,6 +273,15 @@ final class AppModelTests: XCTestCase {
         return (AppModel(api: api, settings: settings, store: LocalStore(url: url)), api)
     }
 
+    func testCanGoBackOnlyBelowHome() {
+        let (model, _) = makeModel()
+        XCTAssertFalse(model.canGoBack)
+        model.push(.settings)
+        XCTAssertTrue(model.canGoBack)
+        model.menu()
+        XCTAssertFalse(model.canGoBack)
+    }
+
     func testWheelMovesSelectionWithinBounds() {
         let (model, _) = makeModel()
         let count = model.rows(for: .main).count

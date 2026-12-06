@@ -95,18 +95,51 @@ extension UIColor {
     }
 }
 
+/// Every wheel action has its own feel: a tick per row, a light tap for ring buttons, a firmer tap
+/// for select, a bump at the end of a list and a soft tap when there is nothing to go back to.
 enum Haptics {
     private static let selection = UISelectionFeedbackGenerator()
-    private static let impact = UIImpactFeedbackGenerator(style: .light)
+    private static let light = UIImpactFeedbackGenerator(style: .light)
+    private static let medium = UIImpactFeedbackGenerator(style: .medium)
+    private static let rigid = UIImpactFeedbackGenerator(style: .rigid)
+    private static let soft = UIImpactFeedbackGenerator(style: .soft)
     static var enabled = true
 
+    /// Wakes the Taptic Engine on touch-down so the first tick isn't late.
+    static func prepare() {
+        guard enabled else { return }
+        selection.prepare()
+        light.prepare()
+        medium.prepare()
+    }
+
+    /// The highlight moved one row (or scrubbing moved 5 s).
     static func tick() {
         guard enabled else { return }
         selection.selectionChanged()
     }
 
+    /// MENU, previous, next or play/pause touched.
     static func press() {
         guard enabled else { return }
-        impact.impactOccurred()
+        light.impactOccurred()
+    }
+
+    /// The centre button pressed.
+    static func select() {
+        guard enabled else { return }
+        medium.impactOccurred()
+    }
+
+    /// The wheel tried to scroll past the top or bottom of a list.
+    static func edge() {
+        guard enabled else { return }
+        rigid.impactOccurred(intensity: 0.6)
+    }
+
+    /// MENU at the top level: nothing to go back to.
+    static func nothing() {
+        guard enabled else { return }
+        soft.impactOccurred(intensity: 0.7)
     }
 }

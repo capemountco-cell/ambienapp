@@ -70,6 +70,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var history: [HistoryItem] = []
     @Published private(set) var health: ServerHealth?
     @Published private(set) var pendingDelete: String?
+    /// Set once the wheel has bumped against the end of the list, so a long drag bumps only once.
+    private var edgeBumped = false
 
     let api: MusieAPI
     let player: PlayerController
@@ -123,6 +125,7 @@ final class AppModel: ObservableObject {
     func push(_ screen: Screen, selecting index: Int = 0) {
         stack.append(screen)
         selections.append(index)
+        edgeBumped = false
         textFocused = false
         pendingDelete = nil
         if screen.textPrompt != nil { text = "" }
@@ -139,10 +142,12 @@ final class AppModel: ObservableObject {
         selections = [0]
     }
 
-    /// The MENU button: back one level.
+    var canGoBack: Bool { stack.count > 1 }
+
+    /// The MENU button: back one level. (The wheel plays the haptic on touch-down.)
     func menu() {
-        Haptics.press()
         textFocused = false
+        edgeBumped = false
         pendingDelete = nil
         guard stack.count > 1 else { return }
         stack.removeLast()
@@ -165,13 +170,16 @@ final class AppModel: ObservableObject {
         if new != old {
             selections[selections.count - 1] = new
             pendingDelete = nil
+            edgeBumped = false
             Haptics.tick()
+        } else if !edgeBumped {
+            edgeBumped = true
+            Haptics.edge()
         }
     }
 
     /// The centre button.
     func select() {
-        Haptics.press()
         if screen == .nowPlaying {
             if let pick = player.current { push(.scorecard(pick)) }
             return
@@ -192,7 +200,6 @@ final class AppModel: ObservableObject {
     }
 
     func playPause() {
-        Haptics.press()
         if player.current == nil, let results = local.lastResults, !results.picks.isEmpty {
             play(results.picks, at: 0, mode: .relevance, query: results.query)
             return
@@ -201,12 +208,10 @@ final class AppModel: ObservableObject {
     }
 
     func next() {
-        Haptics.press()
         player.next()
     }
 
     func previous() {
-        Haptics.press()
         player.previous()
     }
 
