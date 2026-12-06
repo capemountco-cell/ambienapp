@@ -21,7 +21,7 @@ enum Screen: Hashable {
         case .search: return "Search"
         case let .results(r): return r.playlistName
         case .nowPlaying: return "Now Playing"
-        case .scorecard: return "Scorecard"
+        case .scorecard: return "Song Info"
         case .playlists: return "Playlists"
         case .mixes: return "New Playlist"
         case let .playlist(p): return p.name
@@ -283,7 +283,7 @@ final class AppModel: ObservableObject {
                         rows.append(Row(id: "none", title: "No matching songs", subtitle: "Musie only shows songs that really match"))
                     }
                     rows += live.picks.enumerated().map { i, p in
-                        Row(id: "song-\(p.id)", title: p.track.title, subtitle: p.track.channel, trailing: .score(p.score ?? 0)) { [weak self] in
+                        Row(id: "song-\(p.id)", title: p.track.title, subtitle: p.track.channel, trailing: .chevron) { [weak self] in
                             self?.playSong(in: live, at: i)
                         }
                     }
@@ -309,7 +309,7 @@ final class AppModel: ObservableObject {
         case let .results(r):
             var rows: [Row] = []
             if !r.picks.isEmpty {
-                rows.append(Row(id: "playall", title: "Play by Relevance", subtitle: r.interpretation, trailing: .chevron) { [weak self] in
+                rows.append(Row(id: "playall", title: "Play All", subtitle: r.interpretation, trailing: .chevron) { [weak self] in
                     self?.play(r.picks, at: 0, mode: .relevance, query: r.query)
                 })
                 rows.append(Row(id: "save", title: "Save as Playlist", subtitle: "“\(r.playlistName)”", trailing: .chevron) { [weak self] in self?.save(r) })
@@ -318,7 +318,7 @@ final class AppModel: ObservableObject {
                 rows.append(Row(id: "more", title: "Find More Like This", trailing: .chevron) { [weak self] in self?.loadMore(r) })
             }
             rows += r.picks.enumerated().map { i, p in
-                Row(id: p.id, title: p.track.title, subtitle: p.scorecard?.reasons.first ?? p.track.channel, trailing: .score(p.score ?? 0)) { [weak self] in
+                Row(id: p.id, title: p.track.title, subtitle: p.track.channel, trailing: .chevron) { [weak self] in
                     self?.play(r.picks, at: i, mode: .relevance, query: r.query)
                 }
             }
@@ -340,11 +340,7 @@ final class AppModel: ObservableObject {
                 rows.append(Row(id: "play", title: "Play Now", trailing: .chevron) { [weak self] in self?.play([p], at: 0, mode: .relevance, query: p.scorecard?.query) })
             }
             if let s = p.scorecard {
-                rows += s.reasons.enumerated().map { i, reason in Row(id: "reason-\(i)", title: reason, subtitle: "Why it matches") }
-                if !s.tags.isEmpty { rows.append(Row(id: "tags", title: s.tags.map { "#\($0)" }.joined(separator: " "), subtitle: "Mood tags")) }
-                rows.append(Row(id: "query", title: "“\(s.query)”", subtitle: "Scored for this search"))
-            } else {
-                rows.append(Row(id: "noscore", title: "No relevance score", subtitle: "Played from a list, not a search"))
+                rows.append(Row(id: "query", title: "“\(s.query)”", subtitle: "Found for this search"))
             }
             rows.append(Row(id: "channel", title: p.track.channel, subtitle: "YouTube channel"))
             return rows
@@ -374,7 +370,7 @@ final class AppModel: ObservableObject {
                 })
             }
             rows += p.items.enumerated().map { i, item in
-                Row(id: item.id, title: item.track.title, subtitle: item.track.channel, trailing: item.score.map { Row.Trailing.score($0) } ?? Row.Trailing.none) { [weak self] in
+                Row(id: item.id, title: item.track.title, subtitle: item.track.channel, trailing: .chevron) { [weak self] in
                     self?.play(p.items, at: i, mode: .sequential, query: nil)
                 }
             }
@@ -384,7 +380,7 @@ final class AppModel: ObservableObject {
 
         case .liked:
             if likes.isEmpty {
-                return [Row(id: "empty", title: "No liked songs yet", subtitle: "Open a scorecard on Now Playing to like a song")]
+                return [Row(id: "empty", title: "No liked songs yet", subtitle: "Press the centre button on Now Playing to like a song")]
             }
             let picks = likes.map { Pick(track: $0.track, scorecard: nil) }
             return picks.enumerated().map { i, p in
@@ -398,7 +394,7 @@ final class AppModel: ObservableObject {
                 return [Row(id: "empty", title: "Nothing played yet", subtitle: "Songs you play show up here")]
             }
             return history.map { h in
-                Row(id: h.track.videoId, title: h.track.title, subtitle: h.scorecard.map { "“\($0.query)”" } ?? h.track.channel, trailing: h.scorecard.map { Row.Trailing.score($0.score) } ?? Row.Trailing.none) { [weak self] in
+                Row(id: h.track.videoId, title: h.track.title, subtitle: h.track.channel, trailing: .chevron) { [weak self] in
                     self?.play([h.pick], at: 0, mode: .relevance, query: h.scorecard?.query)
                 }
             }

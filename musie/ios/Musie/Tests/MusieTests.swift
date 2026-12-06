@@ -321,7 +321,7 @@ final class AppModelTests: XCTestCase {
         model.push(.results(response))
         let rows = model.rows(for: .results(response))
         XCTAssertEqual(rows.map(\.id), ["playall", "save", "more", "aaaaaaaaaaa", "bbbbbbbbbbb"])
-        XCTAssertEqual(rows[3].trailing, .score(91))
+        XCTAssertEqual(rows[3].trailing, .chevron, "Scores stay internal")
         model.activate(4)
         XCTAssertEqual(model.screen, .nowPlaying)
         XCTAssertEqual(model.player.current?.id, "bbbbbbbbbbb")
@@ -346,7 +346,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(api.songCalls, ["billie"])
         let rows = model.rows(for: .search)
         XCTAssertEqual(rows.map(\.id), ["field", "song-aaaaaaaaaaa", "song-bbbbbbbbbbb"])
-        XCTAssertEqual(rows[1].trailing, .score(88))
+        XCTAssertEqual(rows[1].trailing, .chevron, "Scores stay internal; order is the ranking")
 
         model.submitText() // Return plays the top match
         XCTAssertEqual(model.screen, .nowPlaying)
