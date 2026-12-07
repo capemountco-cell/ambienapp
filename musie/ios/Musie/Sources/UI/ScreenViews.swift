@@ -26,7 +26,7 @@ struct DeviceScreen: View {
             // The live video can only sit in one place at a time, so with video on the bar swaps at once.
             .animation(model.settings.showVideo ? nil : Theme.screenFade, value: model.screen == .nowPlaying)
             if player.current != nil, model.screen == .nowPlaying, model.settings.showVideo {
-                PlayerDock(player: player) { model.player.stop() }
+                PlayerDock(player: player)
             }
             // Loading never covers the screen: a slim strip under the title bar while the song and
             // menus stay visible and usable.
@@ -240,27 +240,15 @@ struct MarqueeText: View {
 }
 
 /// YouTube's official embedded player, kept visible (at least 200 pt tall) while a song is loaded.
+/// The video above Now Playing. Settings turns it on and off, so it has no close button of its own.
 struct PlayerDock: View {
     @ObservedObject var player: PlayerController
-    var onClose: () -> Void
 
     var body: some View {
         YouTubePlayerView(webView: player.webView)
             .frame(height: Theme.playerHeight)
             .frame(maxWidth: .infinity)
             .background(Color.black)
-            .overlay(alignment: .topTrailing) {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(Color.black.opacity(0.55)))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Stop and close player")
-            }
     }
 }
 
