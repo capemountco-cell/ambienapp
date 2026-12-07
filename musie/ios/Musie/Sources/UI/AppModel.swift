@@ -98,6 +98,8 @@ struct Row: Identifiable {
     var removeAction: (() -> Void)? = nil
     /// A friend's photo (or initial) at the start of the row.
     var avatar: FriendSnapshot? = nil
+    /// An SF Symbol at the start of the row (the magnifier on Search, so it reads as a search bar).
+    var icon: String? = nil
     /// What tapping the row does. Kept last so a trailing closure in `Row(...) { }` always lands here.
     var action: (() -> Void)? = nil
 }
@@ -124,6 +126,19 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var local: LocalState
     @Published private(set) var playlists: [PlaylistSummary] = []
+    /// Songs of playlists already fetched, so Playlists' Cover Flow lists them under the cover.
+    @Published private(set) var playlistDetails: [String: PlaylistDetail] = [:]
+    /// The playlist made last in this session: Playlists opens on it and tags it NEW.
+    @Published private(set) var newPlaylistId: String?
+    /// The centre button is held on a playlist cover: a ring fills, and when it does the playlist goes.
+    @Published var holdingDelete = false
+    /// A playlist just deleted from Playlists: the toast offers Undo until the delete is sent.
+    @Published private(set) var undoablePlaylist: PlaylistSummary?
+    private var undoDetail: PlaylistDetail?
+    private var undoIndex = 0
+    private var deleteTask: Task<Void, Never>?
+    /// How long Undo is offered before the playlist is deleted on the server.
+    var undoWindow: Duration = .seconds(5)
     @Published private(set) var likes: [LikeItem] = []
     /// What the Liked Songs screen lists. Songs unliked there stay (with an empty heart) until the
     /// screen is opened again, so a mistaken tap is undone with another tap.
@@ -379,6 +394,12 @@ final class AppModel: ObservableObject {
         activate(selection)
     }
 
+    /// Moves the highlight to `index` without pressing it (a long-press on a cover, say).
+    func activateSelection(_ index: Int) {
+        guard rows(for: screen).indices.contains(index) else { return }
+        selections[selections.count - 1] = index
+    }
+
     func activate(_ index: Int) {
         let rows = rows(for: screen)
         guard rows.indices.contains(index) else { return }
@@ -469,7 +490,7 @@ final class AppModel: ObservableObject {
         switch screen {
         case .main:
             var rows: [Row] = [
-                Row(id: "search", title: "Search", trailing: .chevron) { [weak self] in self?.push(.search) },
+                Row(id: "search", title: "Search", icon: "magnifyingglass") { [weak self] in self?.push(.search) },
             ]
             if player.current == nil, let last = local.lastResults {
                 rows.append(Row(id: "last", title: "Last Search", subtitle: last.query, trailing: .chevron) { [weak self] in self?.push(.results(last)) })
@@ -585,7 +606,7 @@ final class AppModel: ObservableObject {
                 Row(id: "auto", title: "Auto Playlist from My Likes", subtitle: "Musie builds one from what you love", trailing: .chevron) { [weak self] in self?.generateMix(mood: nil) },
             ]
             rows += playlists.map { p in
-                Row(id: p.id, title: p.name, subtitle: "\(p.trackCount) songs\(p.isGenerated ? " · AI playlist" : "")", trailing: .chevron) { [weak self] in self?.openPlaylist(p.id) }
+                Row(id: p.id, title: p.name, subtitle: p.id == newPlaylistId ? "Just made · \(p.trackCount) songs" : "\(p.trackCount) songs\(p.isGenerated ? " · AI playlist" : "")", trailing: .chevron) { [weak self] in self?.openPlaylist(p.id) }
             }
             return rows
 
@@ -1014,13 +1035,21 @@ final class AppModel: ObservableObject {
         perform(mood == nil ? "Mixing from your likes…" : "Building your playlist…") { [self] in
             let mix = try await api.generatePlaylist(mood: mood)
             upsert(mix.summary)
+            playlistDetails[mix.id] = mix
+            newPlaylistId = mix.id
             if case .mixes = screen { menu() }
+            // Back on Playlists, the new one is the cover in the middle.
+            if let i = stack.lastIndex(of: .playlists) { selections[i] = Self.playlistActions }
             push(.playlist(mix))
         }
     }
 
+    /// Playlists' first covers make a playlist (from a mood, from likes); the playlists follow.
+    static let playlistActions = 2
+
     private func openPlaylists() {
-        push(.playlists)
+        // Cover Flow opens on the newest playlist; with none yet, on making one.
+        push(.playlists, selecting: playlists.isEmpty ? 0 : Self.playlistActions)
         Task {
             if let fetched = try? await api.playlists() {
                 playlists = fetched
@@ -1031,9 +1060,95 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// The playlist whose cover is in the middle of Playlists, if it is one.
+    var centredPlaylist: PlaylistSummary? {
+        let i = selection - Self.playlistActions
+        return screen == .playlists && playlists.indices.contains(i) ? playlists[i] : nil
+    }
+
+    /// Fetches a playlist's songs for the Cover Flow, once.
+    func loadPlaylistDetail(_ id: String) async {
+        guard playlistDetails[id] == nil, let detail = try? await api.playlist(id: id) else { return }
+        playlistDetails[id] = detail
+    }
+
+    /// Hold-to-delete on Playlists: the centre playlist leaves the Cover Flow at once, and the server
+    /// delete waits a few seconds so Undo can bring it back.
+    func deleteCentredPlaylist() {
+        holdingDelete = false
+        guard let p = centredPlaylist, let i = playlists.firstIndex(of: p) else { return }
+        finishPendingDelete()
+        Haptics.press()
+        undoablePlaylist = p
+        undoDetail = playlistDetails[p.id]
+        undoIndex = i
+        playlists.remove(at: i)
+        playlistDetails[p.id] = nil
+        if newPlaylistId == p.id { newPlaylistId = nil }
+        local.playlists = playlists
+        persist()
+        clampSelection()
+        toast = "Deleted “\(p.name)”"
+        let wait = undoWindow
+        deleteTask = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled else { return }
+            self?.sendPendingDelete()
+        }
+    }
+
+    /// Undo on the toast: the playlist comes back where it was.
+    func undoDelete() {
+        guard let p = undoablePlaylist else { return }
+        deleteTask?.cancel()
+        deleteTask = nil
+        undoablePlaylist = nil
+        playlists.insert(p, at: min(undoIndex, playlists.count))
+        if let d = undoDetail { playlistDetails[p.id] = d }
+        undoDetail = nil
+        local.playlists = playlists
+        persist()
+        if screen == .playlists, let last = selections.indices.last {
+            selections[last] = min(undoIndex, playlists.count - 1) + Self.playlistActions
+        }
+        toast = nil
+    }
+
+    /// Sends a delete still waiting on Undo now (a second delete doesn't wait for the first).
+    private func finishPendingDelete() {
+        deleteTask?.cancel()
+        deleteTask = nil
+        sendPendingDelete()
+    }
+
+    private func sendPendingDelete() {
+        guard let p = undoablePlaylist else { return }
+        let index = undoIndex
+        undoablePlaylist = nil
+        undoDetail = nil
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.api.deletePlaylist(id: p.id)
+            } catch {
+                // The server still has it: put it back rather than lose track of it.
+                self.playlists.insert(p, at: min(index, self.playlists.count))
+                self.local.playlists = self.playlists
+                self.persist()
+                self.toast = "Couldn't delete “\(p.name)”"
+            }
+        }
+    }
+
     private func openPlaylist(_ id: String) {
+        if let known = playlistDetails[id] {
+            push(.playlist(known))
+            return
+        }
         perform("Opening playlist…") { [self] in
-            push(.playlist(try await api.playlist(id: id)))
+            let detail = try await api.playlist(id: id)
+            playlistDetails[id] = detail
+            push(.playlist(detail))
         }
     }
 
@@ -1045,6 +1160,8 @@ final class AppModel: ObservableObject {
         perform("Deleting…") { [self] in
             try await api.deletePlaylist(id: p.id)
             playlists.removeAll { $0.id == p.id }
+            playlistDetails[p.id] = nil
+            if newPlaylistId == p.id { newPlaylistId = nil }
             local.playlists = playlists
             persist()
             menu()

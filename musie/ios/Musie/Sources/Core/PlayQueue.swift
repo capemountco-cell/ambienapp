@@ -102,6 +102,11 @@ struct PlayQueue: Codable, Equatable {
         return Array(picks.dropFirst((currentIndex ?? -1) + 1))
     }
 
+    /// The whole playlist being played, in its order, so songs already heard stay listed (empty when not playing a playlist).
+    var playlistSongs: [Pick] {
+        playlist == nil ? [] : picks
+    }
+
     /// Moves to `index` and records it as played.
     mutating func start(at index: Int) {
         guard picks.indices.contains(index) else { return }

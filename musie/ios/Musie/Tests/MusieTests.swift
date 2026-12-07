@@ -70,7 +70,8 @@ final class FakeAPI: MusieAPI, @unchecked Sendable {
     func generatePlaylist(mood: String?) async throws -> PlaylistDetail {
         PlaylistDetail(id: "g1", name: "Mix", mood: mood ?? "", description: "", isGenerated: true, trackCount: 1, updatedAt: "", items: [makePick("aaaaaaaaaaa", score: 90)])
     }
-    func deletePlaylist(id: String) async throws {}
+    var deletedPlaylists: [String] = []
+    func deletePlaylist(id: String) async throws { deletedPlaylists.append(id) }
     func logPlay(_ pick: Pick, query: String?) async throws {}
     func history() async throws -> [HistoryItem] { [] }
     var likeItems: [LikeItem] = []
@@ -386,11 +387,12 @@ final class AppModelTests: XCTestCase {
         api.nextSongs = first
         model.push(.search)
         model.text = "Cardi B"
-        try await Task.sleep(for: .milliseconds(80))
+        // Wait for each answer rather than a fixed time: a slow CI machine takes longer.
+        for _ in 0..<100 where model.live?.picks.count != 3 { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(model.live?.picks.count, 3, "The server answers with the songs matched so far")
         model.scroll(by: 2) // highlight "Money"
         api.nextSongs = [song("ddddddddddd", "WAP")] + first + [song("eeeeeeeeeee", "I Like It")]
-        try await Task.sleep(for: .milliseconds(150))
+        for _ in 0..<100 where model.live?.picks.count != 5 { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(model.live?.picks.count, 5, "Asked again until the whole list is there")
         XCTAssertEqual(model.rows(for: .search)[model.selection].title, "Money", "The highlight stays on the same song")
     }
@@ -488,6 +490,47 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.screen, .moods)
         XCTAssertEqual(model.screen.title, "Mood")
         XCTAssertEqual(model.rows(for: .moods).count, Mood.all.count)
+    }
+
+    func testPlaylistsOpenOnTheNewestPlaylistTaggedNew() async throws {
+        let (model, _) = makeModel()
+        model.push(.playlists)
+        XCTAssertEqual(model.rows(for: .playlists).map(\.id), ["new", "auto"])
+        model.activate(1) // Auto Playlist from My Likes
+        for _ in 0..<50 where model.newPlaylistId == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.newPlaylistId, "g1")
+        XCTAssertEqual(model.playlistDetails["g1"]?.items.count, 1, "Its songs are kept for the Cover Flow")
+        model.menu()
+        XCTAssertEqual(model.screen, .playlists)
+        XCTAssertEqual(model.selection, AppModel.playlistActions, "Back on Playlists, the new one is in the middle")
+        XCTAssertEqual(model.centredPlaylist?.id, "g1")
+        XCTAssertEqual(model.rows(for: .playlists)[model.selection].subtitle, "Just made · 1 songs")
+    }
+
+    func testHoldingCentreDeletesThePlaylistWithUndo() async throws {
+        let (model, api) = makeModel()
+        model.push(.playlists)
+        model.activate(1)
+        for _ in 0..<50 where model.newPlaylistId == nil { try await Task.sleep(for: .milliseconds(20)) }
+        model.menu()
+        XCTAssertEqual(model.centredPlaylist?.id, "g1")
+
+        model.undoWindow = .milliseconds(300)
+        model.deleteCentredPlaylist()
+        XCTAssertTrue(model.playlists.isEmpty, "Gone from the Cover Flow at once")
+        XCTAssertEqual(model.undoablePlaylist?.id, "g1")
+        XCTAssertEqual(model.toast, "Deleted “Mix”")
+        model.undoDelete()
+        XCTAssertEqual(model.playlists.map(\.id), ["g1"], "Undo brings it back")
+        XCTAssertEqual(model.centredPlaylist?.id, "g1")
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertTrue(api.deletedPlaylists.isEmpty, "Nothing was sent to the server")
+
+        model.undoWindow = .milliseconds(20)
+        model.deleteCentredPlaylist()
+        for _ in 0..<50 where api.deletedPlaylists.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(api.deletedPlaylists, ["g1"])
+        XCTAssertNil(model.undoablePlaylist)
     }
 
     func testMoodSignalFromHowFarTheSongGot() {
@@ -1237,11 +1280,14 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(q.upNext(threshold: 0)?.id, "bbbbbbbbbbb")
         q.start(at: 2)
         XCTAssertTrue(q.playlistAhead.isEmpty)
+        XCTAssertEqual(q.playlistSongs.map(\.id), picks.map(\.id), "On the last song the whole playlist is still listed")
+        XCTAssertEqual(q.currentIndex, 2)
         XCTAssertEqual(q.nextDecision(threshold: 0), .end)
         var plain = PlayQueue()
         plain.load(picks, startAt: 0, mode: .sequential, query: nil)
         XCTAssertNil(plain.playlist)
         XCTAssertTrue(plain.playlistAhead.isEmpty)
+        XCTAssertTrue(plain.playlistSongs.isEmpty)
     }
 
 }

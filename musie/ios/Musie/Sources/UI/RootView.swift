@@ -33,6 +33,9 @@ struct RootView: View {
                     onScanEnd: { model.endScan() },
                     onPlayPause: { model.playPause() },
                     onSelect: { model.select() },
+                    canHoldSelect: model.centredPlaylist != nil,
+                    onHoldSelect: { model.holdingDelete = $0 },
+                    onHoldSelectDone: { model.deleteCentredPlaylist() },
                     tint: model.bodyPalette?.accent ?? .white
                 )
                 // The wheel is glass on the dark body whatever the phone's setting.
