@@ -588,21 +588,12 @@ struct InspiredSection: View {
                 }
             } else if inspired.loading {
                 HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(.small).tint(accent)
                     Text("Curating a playlist from this song…")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.rowSubtext)
                 }
-                ForEach(0..<5, id: \.self) { _ in
-                    HStack(spacing: 10) {
-                        RoundedRectangle(cornerRadius: 5).fill(Theme.divider).frame(width: 40, height: 40)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Capsule().fill(Theme.divider).frame(width: 130, height: 9)
-                            Capsule().fill(Theme.divider).frame(width: 80, height: 8)
-                        }
-                    }
-                    .redacted(reason: .placeholder)
-                }
+                SkeletonRows(accent: accent)
             } else if let failed = inspired.failed {
                 Text(failed).font(.system(size: 12)).foregroundStyle(Theme.rowSubtext)
                 Button("Try again") { inspired.refresh() }
@@ -610,6 +601,59 @@ struct InspiredSection: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Placeholder rows while the playlist is curated. See-through white (added light, so the cover's
+/// colours behind show through on any song) with a soft shimmer of the song's accent passing over.
+struct SkeletonRows: View {
+    var accent: Color
+    var count = 5
+    @State private var phase: CGFloat = -1
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(0..<count, id: \.self) { _ in
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 5).frame(width: 40, height: 40)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Capsule().frame(width: 130, height: 9)
+                        Capsule().frame(width: 80, height: 8)
+                    }
+                }
+            }
+        }
+        .foregroundStyle(.white.opacity(0.08))
+        .overlay {
+            // The shimmer, clipped to the block shapes.
+            GeometryReader { geo in
+                LinearGradient(colors: [.clear, accent.opacity(0.28), .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: geo.size.width * 0.6)
+                    .offset(x: phase * geo.size.width)
+            }
+            .mask {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(0..<count, id: \.self) { _ in
+                        HStack(spacing: 10) {
+                            RoundedRectangle(cornerRadius: 5).frame(width: 40, height: 40)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Capsule().frame(width: 130, height: 9)
+                                Capsule().frame(width: 80, height: 8)
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .blendMode(.plusLighter)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: false)) { phase = 1.2 }
+        }
+        .accessibilityHidden(true)
     }
 }
 
