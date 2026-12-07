@@ -63,6 +63,7 @@ final class PlayerController: NSObject, ObservableObject {
     // MARK: Background playback
 
     private var wasPlayingWhenBackgrounded = false
+    private var backgroundedAt: Date?
 
     private func startBackgroundAudio() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
@@ -84,9 +85,11 @@ final class PlayerController: NSObject, ObservableObject {
     private func didEnterBackground() {
         wasPlayingWhenBackgrounded = state == .playing || state == .buffering || state == .loading
         guard wasPlayingWhenBackgrounded else { return }
+        backgroundedAt = Date()
         try? AVAudioSession.sharedInstance().setActive(true)
-        // iOS may pause web video as the app leaves the screen; nudge it back to playing.
-        for delay in [0.3, 1.0, 2.5] {
+        // iOS may pause web video as the app leaves the screen. The page undoes that at once;
+        // these are a fallback in case it couldn't.
+        for delay in [0.1, 0.5, 1.5] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.resumeIfNeeded(force: false) }
         }
     }
@@ -94,6 +97,7 @@ final class PlayerController: NSObject, ObservableObject {
     private func willEnterForeground() {
         if wasPlayingWhenBackgrounded { resumeIfNeeded(force: false) }
         wasPlayingWhenBackgrounded = false
+        backgroundedAt = nil
     }
 
     private func resumeIfNeeded(force: Bool) {
@@ -372,7 +376,13 @@ final class PlayerController: NSObject, ObservableObject {
                 state = .ended
                 advance(userInitiated: false)
             case 1: state = .playing
-            case 2: state = .paused
+            case 2:
+                // A pause in the first seconds after leaving the screen is iOS's, not the user's.
+                if wasPlayingWhenBackgrounded, let at = backgroundedAt, Date().timeIntervalSince(at) < 4 {
+                    js("player && player.playVideo && player.playVideo()")
+                } else {
+                    state = .paused
+                }
             case 3: state = .buffering
             case 5: if state != .loading { state = .paused }
             default: break
@@ -419,8 +429,24 @@ enum YouTubeEmbed {
       Object.defineProperty(d,'webkitHidden',{get:function(){return false},configurable:true});
       Object.defineProperty(d,'visibilityState',{get:function(){return 'visible'},configurable:true});
       Object.defineProperty(d,'webkitVisibilityState',{get:function(){return 'visible'},configurable:true});
-      ['visibilitychange','webkitvisibilitychange'].forEach(function(t){d.addEventListener(t,function(e){e.stopImmediatePropagation();},true);});
-      ['pagehide','blur'].forEach(function(t){window.addEventListener(t,function(e){e.stopImmediatePropagation();},true);});
+      // iOS pauses the video itself as the app leaves the screen. Pauses YouTube asks for go
+      // through pause(); a pause that didn't, around the moment the page really went hidden, is
+      // the system's, and is undone at once so the music doesn't drop out.
+      var realHidden=function(){try{return Object.getOwnPropertyDescriptor(Document.prototype,'hidden').get.call(d);}catch(e){return false;}};
+      var hiddenAt=0, stray=null;
+      var resume=function(el){try{var p=el.play();if(p&&p.catch){p.catch(function(){setTimeout(function(){try{el.play().catch(function(){});}catch(e){}},250);});}}catch(e){}};
+      var wentHidden=function(){hiddenAt=Date.now();if(stray&&hiddenAt-stray.t<1500){var s=stray;stray=null;resume(s.el);}};
+      var P=HTMLMediaElement.prototype, op=P.pause;
+      P.pause=function(){this.__musiePause=Date.now();return op.apply(this,arguments);};
+      d.addEventListener('pause',function(e){
+        var el=e.target;
+        if(!(el instanceof HTMLMediaElement)||el.ended)return;
+        if(el.__musiePause&&Date.now()-el.__musiePause<1000)return;
+        if(Date.now()-hiddenAt<4000||realHidden()){resume(el);}else{stray={el:el,t:Date.now()};}
+      },true);
+      ['visibilitychange','webkitvisibilitychange'].forEach(function(t){d.addEventListener(t,function(e){if(realHidden())wentHidden();e.stopImmediatePropagation();},true);});
+      window.addEventListener('pagehide',function(e){wentHidden();e.stopImmediatePropagation();},true);
+      window.addEventListener('blur',function(e){e.stopImmediatePropagation();},true);
     }catch(e){}})();
     """
 
