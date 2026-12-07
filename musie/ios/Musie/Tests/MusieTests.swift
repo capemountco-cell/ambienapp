@@ -1252,11 +1252,14 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(q.upNext(threshold: 0)?.id, "bbbbbbbbbbb")
         q.start(at: 2)
         XCTAssertTrue(q.playlistAhead.isEmpty)
+        XCTAssertEqual(q.playlistSongs.map(\.id), picks.map(\.id), "On the last song the whole playlist is still listed")
+        XCTAssertEqual(q.currentIndex, 2)
         XCTAssertEqual(q.nextDecision(threshold: 0), .end)
         var plain = PlayQueue()
         plain.load(picks, startAt: 0, mode: .sequential, query: nil)
         XCTAssertNil(plain.playlist)
         XCTAssertTrue(plain.playlistAhead.isEmpty)
+        XCTAssertTrue(plain.playlistSongs.isEmpty)
     }
 
 }

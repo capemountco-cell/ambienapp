@@ -728,7 +728,7 @@ struct NowPlayingDetail: View {
                     }
                     ScrubHint()
                     if let name = player.queue.playlist {
-                        PlaylistAheadSection(name: name, songs: player.queue.playlistAhead, accent: palette.accent) { pick in
+                        PlaylistSongsSection(name: name, songs: player.queue.playlistSongs, current: player.queue.currentIndex, accent: palette.accent) { pick in
                             model.playAhead(pick)
                         }
                         .padding(.top, 6)
@@ -899,49 +899,74 @@ struct SkeletonRows: View {
     }
 }
 
-/// Playing a playlist: the songs still to come, in the playlist's order. The first is "next".
-struct PlaylistAheadSection: View {
+/// Playing a playlist: all its songs, in order. Songs already played stay listed above (dimmed), the
+/// one playing is highlighted, and any of them plays again with a tap, so going back never means
+/// pressing previous over and over.
+struct PlaylistSongsSection: View {
     @Environment(\.ink) private var ink
     let name: String
     let songs: [Pick]
+    let current: Int?
     var accent: Color = Theme.selectionBottom
     let play: (Pick) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Up next in \(name)")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(accent)
-                .lineLimit(1)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(name)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if let current, songs.indices.contains(current) {
+                    Text("\(current + 1) of \(songs.count)")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(ink.subtext)
+                }
+            }
+            .padding(.bottom, 4)
             ForEach(Array(songs.enumerated()), id: \.element.id) { i, pick in
+                let playing = i == current
+                let played = current.map { i < $0 } ?? false
+                let next = current.map { i == $0 + 1 } ?? false
                 Button { play(pick) } label: {
                     HStack(spacing: 10) {
+                        Text("\(i + 1)")
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(playing ? accent : ink.subtext.opacity(0.8))
+                            .frame(width: 20)
                         AlbumCover(url: pick.track.thumbnailUrl.flatMap(URL.init(string:)), size: 40, corner: 5)
                             .frame(width: 40, height: 40)
+                            .opacity(played ? 0.55 : 1)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(pick.track.title)
                                 .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(ink.text)
+                                .foregroundStyle(ink.text.opacity(played ? 0.55 : 1))
                                 .lineLimit(1)
                             Text(AlbumMatch.cleanArtist(pick.track.channel))
                                 .font(.system(size: 11))
-                                .foregroundStyle(ink.subtext)
+                                .foregroundStyle(ink.subtext.opacity(played ? 0.7 : 1))
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 0)
-                        if i == 0 {
-                            Text("NEXT")
+                        if playing || next {
+                            Text(playing ? "PLAYING" : "NEXT")
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(accent)
                         }
                     }
                     .padding(.vertical, 5)
+                    .padding(.horizontal, 6)
+                    .background {
+                        if playing { RoundedRectangle(cornerRadius: 9, style: .continuous).fill(accent.opacity(0.18)) }
+                    }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(pick.track.title) by \(AlbumMatch.cleanArtist(pick.track.channel))\(i == 0 ? ", next" : "")")
+                .accessibilityLabel("\(pick.track.title) by \(AlbumMatch.cleanArtist(pick.track.channel))\(playing ? ", playing" : played ? ", played" : next ? ", next" : "")")
             }
         }
+        .padding(.horizontal, -6)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
