@@ -275,10 +275,72 @@ struct PlayerDock: View {
     @ObservedObject var player: PlayerController
 
     var body: some View {
-        YouTubePlayerView(webView: player.webView)
-            .frame(height: Theme.playerHeight)
-            .frame(maxWidth: .infinity)
-            .background(Color.black)
+        ZStack {
+            YouTubePlayerView(webView: player.webView)
+                .allowsHitTesting(false)
+            // Until the video is actually playing, Musie's own cover sits over YouTube's (its big
+            // red button and title bar never show). Tap anywhere to play or pause.
+            if player.state != .playing {
+                VideoCover(player: player)
+                    .transition(.opacity)
+            }
+        }
+        .frame(height: Theme.playerHeight)
+        .frame(maxWidth: .infinity)
+        .background(Color.black)
+        .clipped()
+        .contentShape(Rectangle())
+        .onTapGesture {
+            Haptics.press()
+            player.togglePlayPause()
+        }
+        .animation(.easeInOut(duration: 0.25), value: player.state == .playing)
+        .accessibilityElement()
+        .accessibilityLabel("Video")
+        .accessibilityValue(player.state == .playing ? "Playing" : "Paused")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Plays or pauses")
+    }
+}
+
+/// The song's cover, dimmed, with one round glyph in Musie's style: a spinner while it loads,
+/// pause while paused, play before it has started.
+struct VideoCover: View {
+    @ObservedObject var player: PlayerController
+
+    private var artwork: URL? {
+        player.album?.artworkURL ?? player.current?.track.thumbnailUrl.flatMap(URL.init(string:))
+    }
+
+    var body: some View {
+        ZStack {
+            AsyncImage(url: artwork) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                Color.black
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+            .blur(radius: 18)
+            .overlay(Color.black.opacity(0.45))
+
+            Group {
+                switch player.state {
+                case .loading, .buffering:
+                    ProgressView().tint(.white).controlSize(.regular)
+                case .paused:
+                    Image(systemName: "pause.fill").font(.system(size: 24, weight: .bold))
+                default:
+                    Image(systemName: "play.fill").font(.system(size: 24, weight: .bold)).offset(x: 2)
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(width: 64, height: 64)
+            .background(.ultraThinMaterial, in: Circle())
+            .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
+            .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -288,6 +350,7 @@ struct YouTubePlayerView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let container = UIView()
         container.backgroundColor = .black
+        container.isUserInteractionEnabled = false
         attach(to: container)
         return container
     }

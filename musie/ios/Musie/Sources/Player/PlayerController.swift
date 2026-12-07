@@ -57,6 +57,11 @@ final class PlayerController: NSObject, ObservableObject {
         webView.backgroundColor = .black
         webView.scrollView.isScrollEnabled = false
         webView.scrollView.bounces = false
+        // Musie draws its own controls over the video: YouTube's overlay never takes a tap, and the
+        // page can't be navigated away (a tap on YouTube's title or logo used to try to open
+        // youtube.com and bring the app down).
+        webView.isUserInteractionEnabled = false
+        webView.uiDelegate = self
         config.userContentController.add(WeakMessageHandler(self), name: "musie")
         webView.loadHTMLString(YouTubeEmbed.html(origin: YouTubeEmbed.origin), baseURL: URL(string: YouTubeEmbed.origin))
         startBackgroundAudio()
@@ -507,7 +512,7 @@ enum YouTubeEmbed {
         function onYouTubeIframeAPIReady(){
           player = new YT.Player('player', {
             width: '100%', height: '100%',
-            playerVars: { playsinline: 1, rel: 0, modestbranding: 1, fs: 0, origin: '\(origin)', widget_referrer: '\(origin)' },
+            playerVars: { playsinline: 1, controls: 0, disablekb: 1, iv_load_policy: 3, rel: 0, modestbranding: 1, fs: 0, origin: '\(origin)', widget_referrer: '\(origin)' },
             events: {
               onReady: function(){ ready = true; post({event:'ready'}); },
               onStateChange: function(e){ if (e.data === 1) loud(); post({event:'state', value:e.data}); },
@@ -537,5 +542,13 @@ enum YouTubeEmbed {
         <script src="https://www.youtube.com/iframe_api"></script>
         </body></html>
         """
+    }
+}
+
+extension PlayerController: WKUIDelegate {
+    /// Links that ask for a new window ("Watch on YouTube") open nowhere.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        nil
     }
 }
