@@ -1,5 +1,8 @@
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import {
+  canonicalQuery,
+  songKey,
+  uniqueSongs,
   keepVerified,
   labelRelease,
   catalogMatch,
@@ -285,4 +288,21 @@ Deno.test("catalogMatch ignores band words like Grupo and Banda when matching th
   assertEquals(catalogMatch({ title: "El Pasado", artist: "Banda MS" }, cat), null);
   const ok = [{ trackName: "El Color de Tus Ojos", artistName: "Banda MS de Sergio Lizárraga", collectionName: "", artworkUrl100: null, trackTimeMillis: null }];
   assertEquals(catalogMatch({ title: "El Color de Tus Ojos", artist: "Banda MS" }, ok)?.artistName, "Banda MS de Sergio Lizárraga");
+});
+
+Deno.test("canonicalQuery folds an artist being typed into one search, and leaves song searches alone", () => {
+  const s = (trackName: string, artistName: string) => ({ trackName, artistName, collectionName: "", artworkUrl100: null, trackTimeMillis: null });
+  const billie = [s("bad guy", "Billie Eilish"), s("Lovely", "Billie Eilish & Khalid"), s("BIRDS OF A FEATHER", "Billie Eilish"), s("Happier Than Ever", "Billie Eilish"), s("Billie Jean", "Michael Jackson")];
+  for (const typed of ["bil", "Bill", "billie", "billie e", "Billie Ei"]) assertEquals(canonicalQuery(typed, billie), "billie eilish");
+  assertEquals(canonicalQuery("billie eilish bad guy", billie), "billie eilish bad guy");
+  const thunder = [s("Thunder", "Imagine Dragons"), s("Thunder", "Imagine Dragons"), s("Thunder", "Imagine Dragons"), s("Thunderstruck", "AC/DC")];
+  assertEquals(canonicalQuery("thunder", thunder), "thunder");
+  assertEquals(canonicalQuery("bil", billie.slice(0, 2)), "bil"); // too few results to tell
+});
+
+Deno.test("uniqueSongs keeps one entry per song across albums and featured credits", () => {
+  const s = (trackName: string, artistName: string) => ({ trackName, artistName, collectionName: "", artworkUrl100: null, trackTimeMillis: null });
+  const list = uniqueSongs([s("WAP (feat. Megan Thee Stallion)", "Cardi B"), s("WAP", "Cardi B"), s("Bodak Yellow", "Cardi B")]);
+  assertEquals(list.map((x) => x.trackName), ["WAP (feat. Megan Thee Stallion)", "Bodak Yellow"]);
+  assertEquals(songKey(s("Beyoncé", "Café Tacvba")), "cafe tacvba|beyonce");
 });

@@ -21,6 +21,10 @@ import {
   sanitizeInspired,
   type Candidate,
   cacheKey,
+  canonicalQuery,
+  plainKey,
+  songKey,
+  uniqueSongs,
   type CatalogSong,
   catalogSongs,
   guessSongArtist,
@@ -123,16 +127,21 @@ async function youtube(path: string, params: Record<string, string>): Promise<Re
   if (!res.ok) {
     const reason = data?.error?.errors?.[0]?.reason ?? "";
     console.error("youtube error", res.status, reason, data?.error?.message);
-    if (reason === "quotaExceeded") throw new HttpError(429, "Musie used up today's YouTube search quota. Try again tomorrow.");
+    // Google reports the daily search cap as quotaExceeded (units) or rateLimitExceeded ("Search
+    // Queries per day"); both last until the daily reset at midnight Pacific.
+    if (["quotaExceeded", "rateLimitExceeded", "dailyLimitExceeded"].includes(reason)) throw new HttpError(429, "Musie used up today's YouTube search quota. Try again tomorrow.");
     throw new HttpError(502, "YouTube search failed.");
   }
   return data;
 }
 
-/** One YouTube query → embeddable music videos with durations. Cached for 24 hours. */
+/**
+ * One YouTube query → embeddable music videos with durations. Cached for 30 days: which videos
+ * match a song barely changes, and YouTube allows only about 100 searches a day.
+ */
 async function searchYouTube(query: string): Promise<Candidate[]> {
   const key = cacheKey(query);
-  const cached = await sql`select payload from musie.search_cache where cache_key = ${key} and created_at > now() - interval '24 hours'`;
+  const cached = await sql`select payload from musie.search_cache where cache_key = ${key} and created_at > now() - interval '30 days'`;
   if (cached.length > 0) return cached[0].payload as Candidate[];
 
   const search = await youtube("search", {
@@ -262,6 +271,27 @@ async function itunes(term: string, limit: number, country = "US", titlesOnly = 
   }
 }
 
+/**
+ * Official videos Musie already found, by songKey: tracks saved under Apple's song and artist
+ * names (search, trending and Inspired results all are). Costs no YouTube search.
+ */
+async function knownVideos(songs: { trackName: string; artistName: string }[]): Promise<Map<string, Candidate>> {
+  const out = new Map<string, Candidate>();
+  if (songs.length === 0) return out;
+  const wanted = new Set(songs.map(songKey));
+  const titles = [...new Set(songs.map((s) => s.trackName.toLowerCase()))];
+  const rows = await sql`select * from musie.tracks where lower(title) in ${sql(titles)} order by updated_at desc`;
+  for (const r of rows) {
+    const k = songKey({ trackName: r.title, artistName: r.channel });
+    if (!wanted.has(k) || out.has(k)) continue;
+    out.set(k, {
+      videoId: r.video_id, title: r.title, channel: r.channel, description: "", thumbnailUrl: r.thumbnail_url,
+      durationSeconds: r.duration_seconds, publishedAt: r.published_at ? new Date(r.published_at).toISOString() : null,
+    });
+  }
+  return out;
+}
+
 /** A video shown under its release's name: Apple's title, artist and cover, YouTube's video. */
 function asRelease(c: Candidate, o: OfficialScore): Candidate {
   if (!o.release) return c;
@@ -279,9 +309,24 @@ function asRelease(c: Candidate, o: OfficialScore): Candidate {
  * must score as an official release, and is shown under a clean title and artist (Apple's cover
  * when there is one). One video per song, in YouTube's order.
  */
-async function songSearch(query: string): Promise<Pick[]> {
-  const [candidates, catalog] = await Promise.all([searchYouTube(query), itunes(query, 25)]);
+async function songSearch(typed: string): Promise<Pick[]> {
   const now = new Date().toISOString();
+  const typedCatalog = await itunes(typed, 25);
+  // Free first: when Musie already knows the official video of Apple's top songs for this search,
+  // answer from those without spending one of YouTube's ~100 searches a day.
+  const songs = uniqueSongs(typedCatalog).slice(0, 12);
+  const known = await knownVideos(songs);
+  const top = songs.slice(0, 6);
+  if (top.length >= 3 && known.has(songKey(top[0])) && top.filter((s) => known.has(songKey(s))).length >= Math.min(4, top.length)) {
+    const hits = songs.flatMap((s) => known.get(songKey(s)) ?? []);
+    return hits.map((c) => ({
+      track: { videoId: c.videoId, title: c.title, channel: c.channel, thumbnailUrl: c.thumbnailUrl, durationSeconds: c.durationSeconds },
+      scorecard: { id: `rel:${c.videoId}`, videoId: c.videoId, query: typed, score: 90, reasons: ["Song in Apple's catalog", "Official video Musie found before"], tags: ["official"], createdAt: now },
+    }));
+  }
+  // One YouTube search per artist, not per keystroke ("bil", "bill", "billie e" → "billie eilish").
+  const query = canonicalQuery(typed, typedCatalog);
+  const [candidates, catalog] = await Promise.all([searchYouTube(query), query === typed ? typedCatalog : itunes(query, 25)]);
   const relevant = candidates.map((c, rank) => ({ c, rank })).filter((x) => scoreSong(query, x.c, x.rank).score >= MIN_SONG_SCORE);
   // First against Apple's results for the search itself; videos not found there (an artist's older
   // hits, say) are looked up one by one, a few at a time, cached.
@@ -306,7 +351,7 @@ async function songSearch(query: string): Promise<Pick[]> {
     track: { videoId: c.videoId, title: c.title, channel: c.channel, thumbnailUrl: c.thumbnailUrl, durationSeconds: c.durationSeconds },
     // Not stored: one search can run on every pause in typing. The id is not a UUID, so history
     // and playlists simply record the song without this scorecard.
-    scorecard: { id: `rel:${c.videoId}`, videoId: c.videoId, query, score: o.score, reasons: o.reasons, tags: ["official"], createdAt: now },
+    scorecard: { id: `rel:${c.videoId}`, videoId: c.videoId, query: typed, score: o.score, reasons: o.reasons, tags: ["official"], createdAt: now },
   }));
 }
 
@@ -411,16 +456,15 @@ async function inspired(deviceId: string, seed: { title: string; artist: string 
   return playlist;
 }
 
-function plainKey(text: string): string {
-  return text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim().slice(0, 80);
-}
-
 /** The official YouTube video for a song by name, or null. Cached a month for everyone. */
 async function resolveSong(song: { title: string; artist: string }): Promise<Candidate | null> {
   const key = `resolve:v2:${plainKey(song.artist)}|${plainKey(song.title)}`;
   const cached = await sql`select payload from musie.search_cache where cache_key = ${key} and created_at > now() - interval '30 days'`;
   if (cached.length > 0) return (cached[0].payload as { c: Candidate | null }).c;
   const term = `${song.artist} ${song.title}`;
+  // A song Musie already found (from search, trending or another playlist) costs no YouTube search.
+  const known = (await knownVideos([{ trackName: song.title, artistName: song.artist }])).get(songKey({ trackName: song.title, artistName: song.artist }));
+  if (known) return known;
   const [candidates, catalog] = await Promise.all([searchYouTube(term), itunes(term, 25)]);
   let best: { c: Candidate; score: number } | null = null;
   candidates.forEach((c, rank) => {
