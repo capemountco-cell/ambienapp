@@ -15,6 +15,7 @@ struct MusieWidgetBundle: WidgetBundle {
 struct FriendCard: Identifiable {
     let friend: FriendSnapshot
     let artwork: UIImage?
+    var photo: UIImage? = nil
     var id: String { friend.id }
 }
 
@@ -40,8 +41,10 @@ enum WidgetData {
             return (a.updatedAt ?? 0) > (b.updatedAt ?? 0)
         }
         var cards: [FriendCard] = []
+        await AvatarCache.fetch(Array(sorted.prefix(limit)))
         for friend in sorted.prefix(limit) {
-            cards.append(FriendCard(friend: friend, artwork: await ArtworkCache.image(for: friend.nowPlaying?.artworkUrl)))
+            cards.append(FriendCard(friend: friend, artwork: await ArtworkCache.image(for: friend.nowPlaying?.artworkUrl),
+                                    photo: AvatarCache.image(for: friend)))
         }
         return cards
     }
@@ -109,13 +112,10 @@ struct Avatar: View {
     let friend: FriendSnapshot
     let size: CGFloat
     var ring: Color = .white
+    var photo: UIImage? = nil
 
     var body: some View {
-        Text(friend.initial)
-            .font(.system(size: size * 0.42, weight: .bold, design: .rounded))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(Circle().fill(LinearGradient(colors: friend.avatarColors, startPoint: .topLeading, endPoint: .bottomTrailing)))
+        FriendPhoto(friend: friend, photo: photo, size: size)
             .overlay(Circle().strokeBorder(ring, lineWidth: 2))
     }
 }
@@ -404,7 +404,7 @@ struct FriendRow: View {
 
     var body: some View {
         let row = HStack(spacing: 10) {
-            Avatar(friend: card.friend, size: 30, ring: card.friend.live ? PodStyle.live : .clear)
+            Avatar(friend: card.friend, size: 30, ring: card.friend.live ? PodStyle.live : .clear, photo: card.photo)
             VStack(alignment: .leading, spacing: 2) {
                 Text(songLine)
                     .font(.system(size: 13, weight: .semibold))
@@ -569,7 +569,7 @@ struct FriendTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top) {
-                Avatar(friend: card.friend, size: 34, ring: dark ? Color(red: 0.11, green: 0.11, blue: 0.12) : .white)
+                Avatar(friend: card.friend, size: 34, ring: dark ? Color(red: 0.11, green: 0.11, blue: 0.12) : .white, photo: card.photo)
                     .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
                 Spacer(minLength: 0)
                 CoverArt(image: card.artwork, size: 72, corner: 10)
@@ -634,7 +634,7 @@ struct NoFriends: View {
     }
 }
 
-/// Lock Screen: a friend's initial, ringed while they're listening.
+/// Lock Screen: a friend's photo (or initial), ringed while they're listening.
 struct FriendBadge: View {
     let card: FriendCard?
 
@@ -642,8 +642,18 @@ struct FriendBadge: View {
         ZStack {
             AccessoryWidgetBackground()
             if let card {
-                Text(card.friend.initial)
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                if let photo = card.photo {
+                    Image(uiImage: photo)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipShape(Circle())
+                        .padding(card.friend.live ? 4 : 0)
+                        .widgetAccentable()
+                } else {
+                    Text(card.friend.initial)
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                }
                 if card.friend.live {
                     Circle().strokeBorder(.primary, lineWidth: 3)
                 }

@@ -1,5 +1,5 @@
 import { assert, assertEquals } from "jsr:@std/assert@1";
-import { cleanNowPlaying, FRIEND_CODE_ALPHABET, friendDTO, isListening, newFriendCode, normalizeFriendCode } from "./friends.ts";
+import { AVATAR_MAX_BYTES, cleanNowPlaying, decodeAvatar, FRIEND_CODE_ALPHABET, friendDTO, isListening, newFriendCode, normalizeFriendCode } from "./friends.ts";
 
 Deno.test("friend codes: six unambiguous characters, typed any way", () => {
   const code = newFriendCode();
@@ -28,4 +28,22 @@ Deno.test("listening now only while the song could still be playing", () => {
   const dto = friendDTO({ id: "f", display_name: "Maya", now_playing: np, now_playing_at: new Date(now.getTime() - 5_000) }, now);
   assertEquals(dto.live, true);
   assertEquals(dto.name, "Maya");
+});
+
+Deno.test("profile photos: small JPEGs only; null clears", () => {
+  const jpeg = new Uint8Array(500);
+  jpeg.set([0xff, 0xd8, 0xff, 0xe0]);
+  const b64 = btoa(String.fromCharCode(...jpeg));
+  assertEquals(decodeAvatar(b64)?.length, 500);
+  assertEquals(decodeAvatar(null), null);
+  assertEquals(decodeAvatar(btoa("not a jpeg at all".repeat(10))), undefined);
+  assertEquals(decodeAvatar("%%%"), undefined);
+  assertEquals(decodeAvatar(42), undefined);
+  const big = new Uint8Array(AVATAR_MAX_BYTES + 10);
+  big.set([0xff, 0xd8, 0xff]);
+  let s = "";
+  for (const b of big) s += String.fromCharCode(b);
+  assertEquals(decodeAvatar(btoa(s)), undefined);
+  const dto = friendDTO({ id: "f", display_name: null, now_playing: null, now_playing_at: null, avatar_at: "2026-12-07T12:00:00Z" });
+  assertEquals(dto.avatarAt, 1796644800);
 });

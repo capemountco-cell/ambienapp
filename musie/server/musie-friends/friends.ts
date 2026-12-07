@@ -62,7 +62,35 @@ export function isListening(np: NowPlaying | null, at: Date | null, now = new Da
   return now.getTime() - at.getTime() < limit;
 }
 
-export type FriendRow = { id: string; display_name: string | null; now_playing: NowPlaying | null; now_playing_at: Date | string | null };
+export type FriendRow = {
+  id: string;
+  display_name: string | null;
+  now_playing: NowPlaying | null;
+  now_playing_at: Date | string | null;
+  avatar_at?: Date | string | null;
+};
+
+/** Profile photos are small square JPEGs the app makes; anything bigger or not a JPEG is refused. */
+export const AVATAR_MAX_BYTES = 60_000;
+
+/** A base64 JPEG from the app → its bytes; null clears the photo; undefined means it's not acceptable. */
+export function decodeAvatar(value: unknown): Uint8Array | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== "string" || value.length === 0 || value.length > Math.ceil(AVATAR_MAX_BYTES / 3) * 4 + 4) return undefined;
+  let bytes: Uint8Array;
+  try {
+    bytes = Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
+  } catch {
+    return undefined;
+  }
+  if (bytes.length < 100 || bytes.length > AVATAR_MAX_BYTES) return undefined;
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return undefined;
+  return bytes;
+}
+
+function seconds(value: Date | string | null | undefined): number | null {
+  return value ? Math.floor(new Date(value).getTime() / 1000) : null;
+}
 
 export function friendDTO(row: FriendRow, now = new Date()) {
   const at = row.now_playing_at ? new Date(row.now_playing_at) : null;
@@ -72,6 +100,7 @@ export function friendDTO(row: FriendRow, now = new Date()) {
     nowPlaying: row.now_playing ?? null,
     updatedAt: at ? at.getTime() / 1000 : null,
     live: isListening(row.now_playing, at, now),
+    avatarAt: seconds(row.avatar_at),
   };
 }
 

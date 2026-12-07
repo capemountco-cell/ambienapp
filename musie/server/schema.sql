@@ -94,6 +94,9 @@ alter table musie.devices add column if not exists display_name text;
 alter table musie.devices add column if not exists friend_code text unique;
 alter table musie.devices add column if not exists now_playing jsonb;
 alter table musie.devices add column if not exists now_playing_at timestamptz;
+-- Profile photo friends see next to your song: a small square JPEG, base64, and when it last changed.
+alter table musie.devices add column if not exists avatar text;
+alter table musie.devices add column if not exists avatar_at timestamptz;
 
 create table if not exists musie.friends (
   device_id uuid not null references musie.devices(id) on delete cascade,

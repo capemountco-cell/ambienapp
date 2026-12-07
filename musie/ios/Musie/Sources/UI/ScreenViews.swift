@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import UIKit
 
 /// The glass screen: title bar, the docked YouTube player whenever something is loaded, and the
 /// current menu.
@@ -8,13 +9,22 @@ struct DeviceScreen: View {
     @ObservedObject var player: PlayerController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// Screens that paint themselves dark right to the edge.
+    private var darkScreen: Bool {
+        switch model.screen {
+        case .nowPlaying, .podcastEpisode: return true
+        case .liked: return !model.likedList.isEmpty
+        default: return false
+        }
+    }
+
     /// Changes whenever another screen comes up.
     private var screenKey: String { "\(model.stack.count)|\(model.screen.title)" }
 
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
-                if let pick = player.current, model.screen != .nowPlaying {
+                if let pick = player.current, model.screen != .nowPlaying, !model.podcastInCharge {
                     // In the menus the song keeps playing; the title bar carries it so the list gets the screen.
                     NowPlayingBar(pick: pick, player: player, showVideo: model.settings.showVideo) { model.showNowPlaying() }
                         .transition(.opacity)
@@ -56,13 +66,10 @@ struct DeviceScreen: View {
                     .accessibilityHidden(true)
             }
         }
-        // The light base sits a point inside the curve: where it met the edge it showed through the
-        // corner's soft edge pixels as a white hairline under dark screens.
-        .background(
-            RoundedRectangle(cornerRadius: Theme.screenCorner - 1, style: .continuous)
-                .fill(Theme.screen)
-                .padding(1)
-        )
+        // The base fills the whole screen, edge to edge, so nothing above it (the title bar, the
+        // loading strip) sticks out past it. Under dark screens it's dark too, so the curve's soft
+        // edge pixels never show a light hairline.
+        .background(darkScreen ? Color.black : Theme.screen)
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: Theme.screenCorner, style: .continuous))
         .padding(7)
@@ -91,6 +98,29 @@ struct DeviceScreen: View {
         case .myCode:
             VStack(spacing: 0) {
                 FriendCodeCard(code: model.friendProfile?.code)
+                MenuList(model: model)
+            }
+        case .profile, .profileCovers:
+            VStack(spacing: 0) {
+                ProfileCard(photo: model.myPhoto, name: model.friendProfile?.name, code: model.friendProfile?.code,
+                            song: model.player.current?.track)
+                MenuList(model: model)
+            }
+        case .podcastEpisode:
+            PodcastNowPlaying(model: model, podcast: model.podcast)
+        case .podcasts:
+            VStack(spacing: 0) {
+                PodcastShelf(shows: model.podcastTop, focus: 0)
+                MenuList(model: model)
+            }
+        case .podcastTop:
+            VStack(spacing: 0) {
+                PodcastShelf(shows: model.podcastTop, focus: model.selection)
+                MenuList(model: model)
+            }
+        case let .podcastShow(show):
+            VStack(spacing: 0) {
+                PodcastShowHeader(show: show, episodeCount: model.podcastEpisodes[show.id]?.count)
                 MenuList(model: model)
             }
         case .liked where !model.likedList.isEmpty:
@@ -286,10 +316,19 @@ struct MenuList: View {
 
     var body: some View {
         let rows = model.rows(for: model.screen)
+        // A text field at the top stays pinned: the list scrolls under it, never past it.
+        let pinned = rows.first?.isTextField == true
+        VStack(spacing: 0) {
+            if pinned, let field = rows.first {
+                rowView(field, index: 0, selected: model.selection == 0)
+                    .background(Theme.screen)
+                    .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
+                    .zIndex(1)
+            }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    ForEach(Array(rows.enumerated()).filter { !pinned || $0.offset > 0 }, id: \.element.id) { index, row in
                         rowView(row, index: index, selected: index == model.selection)
                             .id(row.id)
                     }
@@ -298,11 +337,26 @@ struct MenuList: View {
             .scrollIndicators(.hidden)
             .onChange(of: model.selection) { _, newValue in
                 guard rows.indices.contains(newValue) else { return }
+                if pinned && newValue == 0 {
+                    // The field is pinned; bring the list back to its top instead.
+                    if rows.count > 1 { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(rows[1].id, anchor: .top) } }
+                    return
+                }
                 withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(rows[newValue].id) }
             }
         }
+        }
         .onChange(of: model.textFocused) { _, focused in fieldFocused = focused }
-        .onChange(of: fieldFocused) { _, focused in if model.textFocused != focused { model.textFocused = focused } }
+        .onChange(of: fieldFocused) { _, focused in
+            if model.textFocused != focused { model.textFocused = focused }
+            // Coming back to a field that already holds a search: select it all, so typing starts a new one.
+            if focused, !model.text.isEmpty {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(60))
+                    UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
+                }
+            }
+        }
         .task(id: model.screen) {
             // Screens that open with the keyboard up: wait for the field to exist, then focus it.
             guard model.textFocused else { return }
@@ -334,6 +388,21 @@ struct MenuList: View {
                     .tint(selected ? .white : Theme.accentInk)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(model.screen == .addFriend ? .characters : (model.screen == .friendName ? .words : .sentences))
+                if !model.text.isEmpty {
+                    Button {
+                        Haptics.select()
+                        model.clearText()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(selected ? Color.white.opacity(0.75) : Theme.rowSubtext)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear")
+                    .padding(.trailing, -10)
+                }
             }
             .padding(.horizontal, 12)
             .frame(minHeight: Theme.rowHeight)
@@ -379,6 +448,11 @@ struct RowView: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            if let friend = row.avatar {
+                FriendPhoto(friend: friend, photo: AvatarCache.image(for: friend), size: 34)
+                    .overlay(Circle().strokeBorder(friend.live ? Color.green : Color.clear, lineWidth: 2))
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.title)
                     .font(.system(size: 17, weight: .semibold))
@@ -605,24 +679,27 @@ struct InspiredSection: View {
                 if let failed = inspired.failed {
                     Text(failed).font(.system(size: 11)).foregroundStyle(.red)
                 }
+                // A song with no video to play is left out, not shown greyed out.
+                let shown = Array(list.songs.enumerated()).filter { !inspired.unavailable.contains($0.offset) }
                 VStack(spacing: 0) {
-                    ForEach(Array(list.songs.enumerated()), id: \.element.id) { i, song in
+                    ForEach(shown, id: \.element.id) { i, song in
                         InspiredRow(
                             number: i + 1,
                             song: song,
                             isPlaying: inspired.playingIndex == i,
                             isStarting: inspired.starting == i,
-                            isUnavailable: inspired.unavailable.contains(i),
+                            isUnavailable: false,
                             accent: accent
                         ) {
                             Haptics.select()
                             inspired.play(at: i)
                         }
-                        if i < list.songs.count - 1 {
+                        if i != shown.last?.offset {
                             Divider().overlay(Theme.divider).padding(.leading, 52)
                         }
                     }
                 }
+                .animation(.easeOut(duration: 0.3), value: inspired.unavailable)
             } else if inspired.loading {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small).tint(accent)
@@ -794,11 +871,6 @@ struct InspiredRow: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                if isUnavailable {
-                    Text("No video")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(ink.subtext)
-                }
             }
             .padding(.vertical, 5)
             .contentShape(Rectangle())

@@ -1,5 +1,7 @@
+import Combine
 import Foundation
 import SwiftUI
+import UIKit
 
 /// Every place the click wheel can take you.
 enum Screen: Hashable {
@@ -19,6 +21,14 @@ enum Screen: Hashable {
     case myCode
     case addFriend
     case friendName
+    case profile
+    case profileCovers
+    case podcasts
+    case podcastTop
+    case podcastSearch
+    case myShows
+    case podcastShow(PodcastShow)
+    case podcastEpisode
 
     var title: String {
         switch self {
@@ -38,6 +48,14 @@ enum Screen: Hashable {
         case .myCode: return "My Code"
         case .addFriend: return "Add a Friend"
         case .friendName: return "Your Name"
+        case .profile: return "Music Profile"
+        case .profileCovers: return "Wear a Cover"
+        case .podcasts: return "Podcasts"
+        case .podcastTop: return "Top Shows"
+        case .podcastSearch: return "Search Podcasts"
+        case .myShows: return "My Shows"
+        case let .podcastShow(show): return show.name
+        case .podcastEpisode: return "Now Playing"
         }
     }
 
@@ -48,6 +66,7 @@ enum Screen: Hashable {
         case .mixes: return "Describe a playlist…"
         case .addFriend: return "Friend's code, like K7Q-4F2"
         case .friendName: return "Your first name…"
+        case .podcastSearch: return "Show or topic…"
         default: return nil
         }
     }
@@ -71,6 +90,8 @@ struct Row: Identifiable {
     var removeTitle: String? = nil
     /// What that long-press item does, when it isn't the trailing icon's action (removing a friend).
     var removeAction: (() -> Void)? = nil
+    /// A friend's photo (or initial) at the start of the row.
+    var avatar: FriendSnapshot? = nil
     /// What tapping the row does. Kept last so a trailing closure in `Row(...) { }` always lands here.
     var action: (() -> Void)? = nil
 }
@@ -120,8 +141,21 @@ final class AppModel: ObservableObject {
     @Published private(set) var friends: [FriendSnapshot] = FriendsStore.load()
     /// Your own code and name, once the server has given them.
     @Published private(set) var friendProfile: FriendProfile?
+    /// The photo friends see next to your songs, kept on the phone too.
+    @Published private(set) var myPhoto: UIImage? = AvatarCache.mine
+    private var photoPicker: PhotoPickerHandler?
 
     private var identifyTask: Task<Void, Never>?
+    /// Podcasts from Apple: the top chart, search results, and each show's episodes.
+    let podcastDirectory: PodcastDirectory
+    let podcast: PodcastPlayer
+    @Published private(set) var podcastTop: [PodcastShow] = []
+    @Published private(set) var podcastResults: [PodcastShow]?
+    @Published private(set) var podcastEpisodes: [Int: [PodcastEpisode]] = [:]
+    @Published private(set) var followedShows: [PodcastShow] = []
+    @Published private(set) var podcastLoading: String?
+    private var podcastTask: Task<Void, Never>?
+    private var cancellables = Set<AnyCancellable>()
     let identifier: SongIdentifying
     private var liveTask: Task<Void, Never>?
     /// Asks again while an artist's song list is still being put together on the server.
@@ -153,8 +187,12 @@ final class AppModel: ObservableObject {
         "focus without lyrics",
     ]
 
-    init(api: MusieAPI, settings: Settings, store: LocalStore, identifier: SongIdentifying? = nil, suggester: Suggesting? = nil) {
+    init(api: MusieAPI, settings: Settings, store: LocalStore, identifier: SongIdentifying? = nil, suggester: Suggesting? = nil,
+         podcasts: PodcastDirectory = ApplePodcasts(), podcastLibrary: PodcastLibrary = PodcastLibrary()) {
         self.api = api
+        self.podcastDirectory = podcasts
+        self.podcast = PodcastPlayer(library: podcastLibrary)
+        self.followedShows = podcastLibrary.followed
         self.suggester = suggester
         self.identifier = identifier ?? ShazamIdentifier()
         self.settings = settings
@@ -171,6 +209,24 @@ final class AppModel: ObservableObject {
             self.persist()
         }
         player.restore(local.queue)
+        // One sound at a time: an episode pauses the song, and a song pauses the episode.
+        podcast.onStart = { [weak player] in
+            guard let player, player.state == .playing || player.state == .buffering || player.state == .loading else { return }
+            player.togglePlayPause()
+        }
+        player.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] state in
+                guard let self, state == .playing || state == .loading else { return }
+                if self.podcast.isPlaying { self.podcast.pause() }
+            }
+            .store(in: &cancellables)
+        // Menus show whether an episode is playing; the clock ticking doesn't need to redraw them.
+        podcast.$isPlaying.removeDuplicates().map { _ in () }
+            .merge(with: podcast.$episode.map { $0?.id }.removeDuplicates().map { _ in () })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &cancellables)
         WidgetCommands.handler = { [weak self] command in
             guard let self else { return }
             switch command {
@@ -245,6 +301,12 @@ final class AppModel: ObservableObject {
         textFocused = false
         edgeBumped = false
         pendingDelete = nil
+        // On a screen with a text field, MENU first clears what's typed (ready for a new search);
+        // a second press goes back.
+        if screen.textPrompt != nil, !text.isEmpty {
+            clearText()
+            return
+        }
         guard stack.count > 1 else { return }
         if screen == .identify { stopListening() }
         stack.removeLast()
@@ -252,11 +314,24 @@ final class AppModel: ObservableObject {
         clampSelection()
     }
 
+    /// Wipes the text field in one go and keeps the keyboard up for the next search.
+    func clearText() {
+        text = ""
+        if screen == .podcastSearch { podcastResults = nil; podcastLoading = nil }
+        selections[selections.count - 1] = 0
+        textFocused = true
+    }
+
     /// Wheel rotation. On Now Playing it scrubs; elsewhere it moves the highlight.
     func scroll(by steps: Int) {
         guard steps != 0 else { return }
         if screen == .nowPlaying {
             player.scrub(steps: steps)
+            Haptics.tick()
+            return
+        }
+        if screen == .podcastEpisode {
+            podcast.scrub(steps: steps)
             Haptics.tick()
             return
         }
@@ -281,6 +356,11 @@ final class AppModel: ObservableObject {
             if let pick = player.current { push(.scorecard(pick)) }
             return
         }
+        if screen == .podcastEpisode {
+            podcast.cycleRate()
+            Haptics.press()
+            return
+        }
         activate(selection)
     }
 
@@ -296,7 +376,16 @@ final class AppModel: ObservableObject {
         row.action?()
     }
 
+    /// The wheel's play, back and ahead buttons drive the episode while one is the thing you're listening to.
+    var podcastInCharge: Bool {
+        podcast.episode != nil && (podcast.isPlaying || screen == .podcastEpisode)
+    }
+
     func playPause() {
+        if podcastInCharge {
+            podcast.togglePlayPause()
+            return
+        }
         if player.current == nil, let results = local.lastResults, !results.picks.isEmpty {
             play(results.picks, at: 0, mode: .relevance, query: results.query)
             return
@@ -305,10 +394,12 @@ final class AppModel: ObservableObject {
     }
 
     func next() {
+        if podcastInCharge { podcast.skip(30); return }
         player.next()
     }
 
     func previous() {
+        if podcastInCharge { podcast.skip(-15); return }
         player.previous()
     }
 
@@ -337,6 +428,7 @@ final class AppModel: ObservableObject {
                 runSearch(query)
             }
         case .mixes: generateMix(mood: query)
+        case .podcastSearch: searchPodcasts(query)
         case .addFriend: addFriend(code: query)
         case .friendName: setFriendName(query)
         default: break
@@ -366,8 +458,9 @@ final class AppModel: ObservableObject {
             rows += [
                 Row(id: "mixes", title: "Playlists", trailing: .chevron) { [weak self] in self?.openPlaylists() },
                 Row(id: "liked", title: "Liked Songs", trailing: .chevron) { [weak self] in self?.openLiked() },
-                Row(id: "identify", title: "Identify Song", subtitle: "Shazam what's playing around you", trailing: .chevron) { [weak self] in self?.openIdentify() },
                 Row(id: "history", title: "History", trailing: .chevron) { [weak self] in self?.openHistory() },
+                Row(id: "podcasts", title: "Podcasts", subtitle: podcastsSubtitle, trailing: .chevron) { [weak self] in self?.openPodcasts() },
+                Row(id: "identify", title: "Identify Song", subtitle: "Shazam what's playing around you", trailing: .chevron) { [weak self] in self?.openIdentify() },
                 Row(id: "friends", title: "Friends", subtitle: friendsSubtitle, trailing: .chevron) { [weak self] in self?.openFriends() },
                 Row(id: "settings", title: "Settings", trailing: .chevron) { [weak self] in self?.openSettings() },
             ]
@@ -428,8 +521,11 @@ final class AppModel: ObservableObject {
             }
             return rows
 
-        case .nowPlaying:
+        case .nowPlaying, .podcastEpisode:
             return []
+
+        case .podcasts, .podcastTop, .podcastSearch, .myShows, .podcastShow:
+            return podcastRows(for: screen)
 
         case let .scorecard(p):
             let liked = likedIds.contains(p.id)
@@ -517,8 +613,8 @@ final class AppModel: ObservableObject {
         case .myCode:
             return [
                 Row(id: "share", title: "Share Code", subtitle: "Send it in Messages or anywhere", trailing: .chevron) { [weak self] in self?.shareCode() },
-                Row(id: "name", title: "Your Name", subtitle: friendProfile?.name ?? "Friends see this with your songs", trailing: .chevron) { [weak self] in
-                    self?.push(.friendName)
+                Row(id: "profile", title: "Music Profile", subtitle: profileSubtitle, trailing: .chevron) { [weak self] in
+                    self?.openProfile()
                 },
             ]
 
@@ -532,7 +628,17 @@ final class AppModel: ObservableObject {
             return [
                 Row(id: "field", title: Screen.friendName.textPrompt!, isTextField: true),
                 Row(id: "why", title: "Shown to friends", subtitle: "Next to what you're listening to, in their widgets"),
+                Row(id: "photo", title: myPhoto == nil ? "Add a Photo" : "Change Photo", subtitle: "Friends see it next to your song", trailing: .chevron) { [weak self] in
+                    guard let self else { return }
+                    if self.stack.contains(.profile) { self.menu() } else { self.openProfile() }
+                },
             ]
+
+        case .profile:
+            return profileRows()
+
+        case .profileCovers:
+            return coverRows()
 
         case .settings:
             return [
@@ -954,6 +1060,151 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: Podcasts
+
+    private var podcastsSubtitle: String? {
+        if let e = podcast.episode, podcast.isPlaying { return "Playing · \(e.showName)" }
+        return "Top shows from Apple Podcasts"
+    }
+
+    func openPodcasts() {
+        push(.podcasts)
+        loadTopShows()
+    }
+
+    private func loadTopShows() {
+        guard podcastTop.isEmpty else { return }
+        Task {
+            if let shows = try? await podcastDirectory.topShows() {
+                podcastTop = shows
+                clampSelection()
+            }
+        }
+    }
+
+    func openShow(_ show: PodcastShow) {
+        push(.podcastShow(show))
+        guard podcastEpisodes[show.id] == nil else { return }
+        Task {
+            do {
+                podcastEpisodes[show.id] = try await podcastDirectory.episodes(of: show)
+            } catch {
+                podcastEpisodes[show.id] = []
+                toast = "Couldn't load episodes"
+            }
+            clampSelection()
+        }
+    }
+
+    func searchPodcasts(_ term: String) {
+        podcastTask?.cancel()
+        podcastResults = nil
+        podcastLoading = term
+        podcastTask = Task { [weak self] in
+            guard let self else { return }
+            let found = (try? await self.podcastDirectory.search(term)) ?? []
+            guard !Task.isCancelled else { return }
+            self.podcastResults = found
+            self.podcastLoading = nil
+            self.clampSelection()
+        }
+    }
+
+    func isFollowing(_ show: PodcastShow) -> Bool { followedShows.contains { $0.id == show.id } }
+
+    func toggleFollow(_ show: PodcastShow) {
+        if isFollowing(show) {
+            followedShows.removeAll { $0.id == show.id }
+            toast = "Unfollowed"
+        } else {
+            followedShows.insert(show, at: 0)
+            toast = "Following \(show.name)"
+        }
+        podcast.library.followed = followedShows
+        Haptics.press()
+    }
+
+    func playEpisode(_ episode: PodcastEpisode) {
+        podcast.play(episode)
+        push(.podcastEpisode)
+    }
+
+    private func showRow(_ show: PodcastShow, subtitle: String? = nil) -> Row {
+        Row(id: "show-\(show.id)", title: show.name, subtitle: subtitle ?? show.artist, trailing: .chevron) { [weak self] in
+            self?.openShow(show)
+        }
+    }
+
+    private func podcastRows(for screen: Screen) -> [Row] {
+        switch screen {
+        case .podcasts:
+            var rows: [Row] = []
+            if let e = podcast.episode {
+                rows.append(Row(id: "pod-now", title: podcast.isPlaying ? "Now Playing" : "Continue Listening", subtitle: e.title, trailing: .chevron) { [weak self] in
+                    guard let self else { return }
+                    if !self.podcast.isPlaying { self.podcast.resume() }
+                    self.push(.podcastEpisode)
+                })
+            }
+            rows += [
+                Row(id: "pod-top", title: "Top Shows", subtitle: podcastTop.first.map { "#1 · \($0.name)" } ?? "Today's Apple Podcasts chart", trailing: .chevron) { [weak self] in
+                    self?.push(.podcastTop)
+                },
+                Row(id: "pod-mine", title: "My Shows", subtitle: followedShows.isEmpty ? "Follow a show to keep it here" : nil,
+                    trailing: followedShows.isEmpty ? .chevron : .text("\(followedShows.count)")) { [weak self] in
+                    self?.push(.myShows)
+                },
+                Row(id: "pod-search", title: "Search Podcasts", trailing: .chevron) { [weak self] in self?.push(.podcastSearch) },
+            ]
+            return rows
+
+        case .podcastTop:
+            if podcastTop.isEmpty { return [Row(id: "pod-loading", title: "Loading the chart…")] }
+            return podcastTop.enumerated().map { i, show in
+                showRow(show, subtitle: ["#\(i + 1)", show.artist].filter { !$0.isEmpty }.joined(separator: " · "))
+            }
+
+        case .myShows:
+            if followedShows.isEmpty {
+                return [Row(id: "pod-none", title: "No shows yet", subtitle: "Open a show and choose Follow")]
+            }
+            return followedShows.map { showRow($0) }
+
+        case .podcastSearch:
+            var rows = [Row(id: "field", title: Screen.podcastSearch.textPrompt!, isTextField: true)]
+            if let term = podcastLoading {
+                rows.append(Row(id: "pod-searching", title: "Searching for “\(term)”…"))
+            } else if let found = podcastResults {
+                if found.isEmpty { rows.append(Row(id: "pod-empty", title: "No shows found")) }
+                rows += found.map { showRow($0) }
+            } else {
+                rows += podcastTop.prefix(5).map { showRow($0, subtitle: "Popular · \($0.artist)") }
+            }
+            return rows
+
+        case let .podcastShow(show):
+            let following = isFollowing(show)
+            var rows = [Row(id: "follow", title: following ? "Following" : "Follow", subtitle: following ? "In My Shows" : "Keep this show in My Shows",
+                            trailing: following ? .heart : .none) { [weak self] in self?.toggleFollow(show) }]
+            guard let episodes = podcastEpisodes[show.id] else {
+                rows.append(Row(id: "ep-loading", title: "Loading episodes…"))
+                return rows
+            }
+            if episodes.isEmpty { rows.append(Row(id: "ep-none", title: "No episodes to play")) }
+            rows += episodes.map { e in
+                let line = [PodcastFormat.episodeLine(e), podcast.library.progressText(e)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                let playing = podcast.episode?.id == e.id && podcast.isPlaying
+                return Row(id: "ep-\(e.id)", title: e.title, subtitle: line, trailing: playing ? .text("▶︎") : .chevron) { [weak self] in
+                    self?.playEpisode(e)
+                }
+            }
+            return rows
+
+        default:
+            return []
+        }
+    }
+
     // MARK: Friends
 
     private var friendsSubtitle: String? {
@@ -968,6 +1219,9 @@ final class AppModel: ObservableObject {
         var rows: [Row] = [
             Row(id: "mycode", title: "My Code", subtitle: friendProfile.map { FriendCode.display($0.code) } ?? "Getting your code…", trailing: .chevron) { [weak self] in
                 self?.openMyCode()
+            },
+            Row(id: "profile", title: "Music Profile", subtitle: profileSubtitle, trailing: .chevron) { [weak self] in
+                self?.openProfile()
             },
             Row(id: "add", title: "Add a Friend", subtitle: "Type their code or scan their QR", trailing: .chevron) { [weak self] in
                 self?.push(.addFriend)
@@ -984,6 +1238,7 @@ final class AppModel: ObservableObject {
                           trailing: friend.nowPlaying == nil ? .none : .chevron) { [weak self] in
                 self?.playFriend(friend)
             }
+            row.avatar = friend
             row.removeTitle = "Remove Friend"
             row.removeAction = { [weak self] in self?.removeFriend(friend) }
             return row
@@ -1021,7 +1276,8 @@ final class AppModel: ObservableObject {
 
     func refreshFriends() async {
         guard let fetched = try? await api.friends() else { return }
-        if fetched != friends {
+        let newPhotos = await AvatarCache.fetch(fetched)
+        if fetched != friends || newPhotos {
             friends = fetched
             FriendsStore.save(fetched)
             WidgetSync.reloadFriends()
@@ -1044,6 +1300,12 @@ final class AppModel: ObservableObject {
             FriendsStore.save(friends)
             WidgetSync.reloadFriends()
             toast = "\(friend.displayName) added"
+            Task { [weak self] in
+                if await AvatarCache.fetch([friend]) {
+                    self?.objectWillChange.send()
+                    WidgetSync.reloadFriends()
+                }
+            }
             text = ""
             if screen == .addFriend { menu() }
             if screen != .friends { push(.friends) }
@@ -1057,6 +1319,130 @@ final class AppModel: ObservableObject {
             friendProfile = try await api.setFriendName(String(trimmed.prefix(24)))
             toast = "Friends will see \(trimmed)"
             if screen == .friendName { menu() }
+        }
+    }
+
+    // MARK: Music Profile
+
+    private var profileSubtitle: String {
+        if myPhoto == nil { return "Add a photo friends see with your songs" }
+        return friendProfile?.name.map { "Photo · \($0)" } ?? "Photo and name friends see"
+    }
+
+    func openProfile() {
+        push(.profile)
+        guard friendProfile == nil else { return }
+        Task { friendProfile = try? await api.friendProfile() }
+    }
+
+    /// Covers from Liked Songs, one per album art.
+    var coverChoices: [Track] {
+        var seen = Set<String>()
+        return (likedList.isEmpty ? likes : likedList).map(\.track).filter { track in
+            guard let url = track.thumbnailUrl, !url.isEmpty else { return false }
+            return seen.insert(url).inserted
+        }.prefix(40).map { $0 }
+    }
+
+    private func profileRows() -> [Row] {
+        var rows: [Row] = [
+            Row(id: "choose", title: "Choose Photo", subtitle: "From your photo library", trailing: .chevron) { [weak self] in
+                self?.pickPhoto(camera: false)
+            },
+        ]
+        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            rows.append(Row(id: "take", title: "Take Photo", subtitle: "Use the camera", trailing: .chevron) { [weak self] in
+                self?.pickPhoto(camera: true)
+            })
+        }
+        rows.append(Row(id: "cover", title: "Wear a Cover", subtitle: "A cover from your Liked Songs", trailing: .chevron) { [weak self] in
+            self?.openCovers()
+        })
+        rows.append(Row(id: "name", title: "Your Name", subtitle: friendProfile?.name ?? "Friends see this with your songs", trailing: .chevron) { [weak self] in
+            self?.push(.friendName)
+        })
+        if myPhoto != nil {
+            rows.append(Row(id: "remove", title: "Remove Photo", subtitle: "Friends see your initial instead") { [weak self] in
+                self?.setPhoto(nil)
+            })
+        }
+        return rows
+    }
+
+    private func coverRows() -> [Row] {
+        let covers = coverChoices
+        guard !covers.isEmpty else {
+            return [Row(id: "none", title: "No covers yet", subtitle: "Like a song and its cover shows up here")]
+        }
+        return covers.map { track in
+            Row(id: "cover-\(track.videoId)", title: track.title, subtitle: track.channel, trailing: .chevron) { [weak self] in
+                self?.wearCover(track)
+            }
+        }
+    }
+
+    private func openCovers() {
+        if likedList.isEmpty { likedList = likes }
+        push(.profileCovers)
+        Task {
+            if let fetched = try? await api.likes() {
+                likes = fetched
+                likedList = fetched
+            }
+        }
+    }
+
+    private func pickPhoto(camera: Bool) {
+        let picker = UIImagePickerController()
+        picker.sourceType = camera ? .camera : .photoLibrary
+        if camera { picker.cameraDevice = .front }
+        picker.allowsEditing = true
+        let handler = PhotoPickerHandler { [weak self] image in
+            self?.photoPicker = nil
+            if let image { self?.setPhoto(image) }
+        }
+        photoPicker = handler
+        picker.delegate = handler
+        let root = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
+        var top = root
+        while let presented = top?.presentedViewController { top = presented }
+        top?.present(picker, animated: true)
+    }
+
+    private func wearCover(_ track: Track) {
+        guard let url = track.thumbnailUrl.flatMap(URL.init(string:)) else { return }
+        busy = "Getting the cover…"
+        Task {
+            let data = await ArtworkCache.download(url, maxPixels: 600)
+            busy = nil
+            guard let data, let image = UIImage(data: data) else {
+                toast = "Couldn't get that cover"
+                return
+            }
+            setPhoto(image)
+        }
+    }
+
+    /// Saves the photo on the phone and sends it to the server, so friends see it; nil removes it.
+    func setPhoto(_ image: UIImage?) {
+        let jpeg = image.flatMap(AvatarCache.squareJPEG)
+        if image != nil, jpeg == nil {
+            toast = "That photo couldn't be used"
+            return
+        }
+        let previous = myPhoto
+        myPhoto = jpeg.flatMap(UIImage.init(data:))
+        AvatarCache.saveMine(jpeg)
+        perform(jpeg == nil ? "Removing photo…" : "Saving photo…") { [self] in
+            do {
+                friendProfile = try await api.setAvatar(jpeg)
+                toast = jpeg == nil ? "Photo removed" : "Friends will see your photo"
+                if screen == .profileCovers { menu() }
+            } catch {
+                myPhoto = previous
+                AvatarCache.saveMine(previous.flatMap(AvatarCache.squareJPEG))
+                throw error
+            }
         }
     }
 
@@ -1164,5 +1550,23 @@ final class AppModel: ObservableObject {
 
     private func persist() {
         store.save(local)
+    }
+}
+
+/// Hands the chosen (and squared-up) photo back from the system picker.
+@MainActor
+final class PhotoPickerHandler: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+    private let done: @MainActor (UIImage?) -> Void
+    init(done: @escaping @MainActor (UIImage?) -> Void) { self.done = done }
+
+    func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+        let image = (info[.editedImage] ?? info[.originalImage]) as? UIImage
+        picker.dismiss(animated: true)
+        done(image)
+    }
+
+    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+        picker.dismiss(animated: true)
+        done(nil)
     }
 }
