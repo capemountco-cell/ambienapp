@@ -446,18 +446,10 @@ struct NowPlayingDetail: View {
                     }
                     ProgressBar(current: player.currentTime, duration: player.duration, fill: LinearGradient(colors: [palette.accent, palette.glow1], startPoint: .leading, endPoint: .trailing))
                     if let next = player.upNext {
-                        HStack(spacing: 6) {
-                            Text("Up next")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(Theme.rowSubtext)
-                            Text(next.track.title)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.rowText)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
+                        UpNextLine(title: next.track.title)
                     } else if player.isRefilling {
                         Text("Finding the next pick…").font(.system(size: 12)).foregroundStyle(Theme.rowSubtext)
+                            .frame(maxWidth: .infinity)
                     } else {
                         // Nothing left in the queue: the AI playlist carries on.
                         InspiredUpNext(inspired: model.inspired)
@@ -572,17 +564,26 @@ struct InspiredUpNext: View {
 
     var body: some View {
         if let song = inspired.nextSong {
-            HStack(spacing: 6) {
-                Text("Up next")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(Theme.rowSubtext)
-                Text(song.title)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.rowText)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
+            UpNextLine(title: song.title)
         }
+    }
+}
+
+/// "Up next  <song>", centred like the playlist header below it.
+struct UpNextLine: View {
+    let title: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Up next")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(Theme.rowSubtext)
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.rowText)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 
