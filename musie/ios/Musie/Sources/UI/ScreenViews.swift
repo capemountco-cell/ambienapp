@@ -459,29 +459,6 @@ struct NowPlayingDetail: View {
                     } else if player.isRefilling {
                         Text("Finding the next pick…").font(.system(size: 12)).foregroundStyle(Theme.rowSubtext)
                     }
-                    Button {
-                        model.continueInYouTube(pick)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "pip.enter")
-                            Text("Continue in YouTube")
-                                .font(.system(size: 13, weight: .semibold))
-                            Spacer(minLength: 0)
-                            Text("background · PiP")
-                                .font(.system(size: 11))
-                                .opacity(0.85)
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .frame(height: 34)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(.white.opacity(0.12))
-                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.16), lineWidth: 1))
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Opens this song in the YouTube app at the same moment")
                     Text("Scroll the wheel to scrub · centre for song info")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.rowSubtext)
