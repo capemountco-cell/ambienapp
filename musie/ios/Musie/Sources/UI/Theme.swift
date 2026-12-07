@@ -143,3 +143,21 @@ enum Haptics {
         soft.impactOccurred(intensity: 0.7)
     }
 }
+
+/// The text colours a view should use: the standard ones, or on Now Playing the cover-tinted ones.
+struct Ink {
+    var text: Color
+    var subtext: Color
+    static let standard = Ink(text: Theme.rowText, subtext: Theme.rowSubtext)
+}
+
+private struct InkKey: EnvironmentKey {
+    static let defaultValue = Ink.standard
+}
+
+extension EnvironmentValues {
+    var ink: Ink {
+        get { self[InkKey.self] }
+        set { self[InkKey.self] = newValue }
+    }
+}

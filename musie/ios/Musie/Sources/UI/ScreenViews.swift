@@ -461,11 +461,11 @@ struct NowPlayingDetail: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(player.album?.title ?? pick.track.title)
                                     .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(Theme.rowText)
+                                    .foregroundStyle(palette.text)
                                     .lineLimit(2)
                                 Text(player.album?.artist ?? AlbumMatch.cleanArtist(pick.track.channel))
                                     .font(.system(size: 13))
-                                    .foregroundStyle(Theme.rowSubtext)
+                                    .foregroundStyle(palette.subtext)
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 0)
@@ -500,7 +500,7 @@ struct NowPlayingDetail: View {
                                 .padding(.bottom, 8)
                             Text(player.album?.title ?? pick.track.title)
                                 .font(.system(size: 18, weight: .heavy))
-                                .foregroundStyle(Theme.rowText)
+                                .foregroundStyle(palette.text)
                                 .multilineTextAlignment(.center)
                                 .lineLimit(2)
                             Text(player.album?.artist ?? AlbumMatch.cleanArtist(pick.track.channel))
@@ -510,7 +510,7 @@ struct NowPlayingDetail: View {
                             if let album = player.album?.album, !album.isEmpty {
                                 Text(album)
                                     .font(.system(size: 12))
-                                    .foregroundStyle(Theme.rowSubtext)
+                                    .foregroundStyle(palette.subtext)
                                     .lineLimit(1)
                             }
                         }
@@ -520,7 +520,7 @@ struct NowPlayingDetail: View {
                     if let next = player.upNext {
                         UpNextLine(title: next.track.title)
                     } else if player.isRefilling {
-                        Text("Finding the next pick…").font(.system(size: 12)).foregroundStyle(Theme.rowSubtext)
+                        Text("Finding the next pick…").font(.system(size: 12)).foregroundStyle(palette.subtext)
                             .frame(maxWidth: .infinity)
                     } else {
                         // Nothing left in the queue: the AI playlist carries on.
@@ -534,8 +534,9 @@ struct NowPlayingDetail: View {
             }
             .scrollIndicators(.hidden)
             .background(AlbumBackdrop(palette: palette))
-            // Light text on the dark, album-coloured screen.
+            // Light text on the dark, album-coloured screen, tinted with the cover's hue.
             .environment(\.colorScheme, .dark)
+            .environment(\.ink, Ink(text: palette.text, subtext: palette.subtext))
             .animation(.easeInOut(duration: 1.2), value: player.palette)
             .onAppear { model.inspired.visible = true }
             .onDisappear { model.inspired.visible = false }
@@ -557,6 +558,7 @@ struct NowPlayingDetail: View {
 /// "Inspired by": a playlist the AI curates from the song that's playing, with Apple's covers.
 /// Tap a song to play it; the songs after it follow.
 struct InspiredSection: View {
+    @Environment(\.ink) private var ink
     @ObservedObject var inspired: InspiredModel
     var accent: Color = Theme.selectionBottom
 
@@ -589,11 +591,11 @@ struct InspiredSection: View {
                     ProgressView().controlSize(.small).tint(accent)
                     Text("Curating a playlist from this song…")
                         .font(.system(size: 12))
-                        .foregroundStyle(Theme.rowSubtext)
+                        .foregroundStyle(ink.subtext)
                 }
                 SkeletonRows(accent: accent)
             } else if let failed = inspired.failed {
-                Text(failed).font(.system(size: 12)).foregroundStyle(Theme.rowSubtext)
+                Text(failed).font(.system(size: 12)).foregroundStyle(ink.subtext)
                 Button("Try again") { inspired.refresh() }
                     .font(.system(size: 12, weight: .semibold))
             }
@@ -604,6 +606,7 @@ struct InspiredSection: View {
 
 /// "Scroll the wheel to scrub", centred, shown only the first time Now Playing opens, then faded out.
 struct ScrubHint: View {
+    @Environment(\.ink) private var ink
     @AppStorage("seenScrubHint") private var seen = false
     @State private var visible = false
     /// Shown on this visit: kept in the layout while it fades so nothing jumps.
@@ -614,7 +617,7 @@ struct ScrubHint: View {
             if showing {
                 Text("Scroll the wheel to scrub · centre for song info")
                     .font(.system(size: 11))
-                    .foregroundStyle(Theme.rowSubtext)
+                    .foregroundStyle(ink.subtext)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
                     .opacity(visible ? 1 : 0)
@@ -699,16 +702,17 @@ struct InspiredUpNext: View {
 
 /// "Up next  <song>", centred like the playlist header below it.
 struct UpNextLine: View {
+    @Environment(\.ink) private var ink
     let title: String
 
     var body: some View {
         HStack(spacing: 6) {
             Text("Up next")
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(Theme.rowSubtext)
+                .foregroundStyle(ink.subtext)
             Text(title)
                 .font(.system(size: 12))
-                .foregroundStyle(Theme.rowText)
+                .foregroundStyle(ink.text)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity)
@@ -716,6 +720,7 @@ struct UpNextLine: View {
 }
 
 struct InspiredRow: View {
+    @Environment(\.ink) private var ink
     let number: Int
     let song: InspiredSong
     let isPlaying: Bool
@@ -744,18 +749,18 @@ struct InspiredRow: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(song.title)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isPlaying ? accent : Theme.rowText)
+                        .foregroundStyle(isPlaying ? accent : ink.text)
                         .lineLimit(1)
                     Text([song.artist, song.year.map(String.init)].compactMap { $0 }.joined(separator: " · "))
                         .font(.system(size: 11))
-                        .foregroundStyle(Theme.rowSubtext)
+                        .foregroundStyle(ink.subtext)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 if isUnavailable {
                     Text("No video")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Theme.rowSubtext)
+                        .foregroundStyle(ink.subtext)
                 }
             }
             .padding(.vertical, 5)
@@ -789,6 +794,7 @@ struct AlbumBackdrop: View {
 }
 
 struct ProgressBar: View {
+    @Environment(\.ink) private var ink
     let current: Double
     let duration: Double
     var fill = Theme.selectionGradient
@@ -809,7 +815,7 @@ struct ProgressBar: View {
                 Text("-" + Format.duration(max(0, duration - current)))
             }
             .font(.system(size: 11, weight: .medium).monospacedDigit())
-            .foregroundStyle(Theme.rowSubtext)
+            .foregroundStyle(ink.subtext)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(Format.duration(current)) of \(Format.duration(duration))")
