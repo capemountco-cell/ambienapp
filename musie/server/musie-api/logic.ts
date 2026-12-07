@@ -306,6 +306,8 @@ export function scoreSong(query: string, c: Candidate, rank: number): SongScore 
 
   const asked = ` ${typed.join(" ")} `;
   for (const p of PENALTIES) {
+    // An official sped-up or slowed release is a song in its own right (often the popular one).
+    if (p.tag === "edit" && official) continue;
     if (p.pattern.test(lowerTitle) && !p.pattern.test(asked)) {
       score -= p.points;
       reasons.push(p.reason);
@@ -597,6 +599,73 @@ export function songKey(s: { trackName: string; artistName: string }): string {
 }
 
 const VERSION_SUFFIX = /\s*[\(\[](feat\.?|ft\.?|with)\b[^\)\]]*[\)\]]/gi;
+
+/** Words in brackets (or after " - ") that mark another take of the same song. */
+const TAKE_TAG = /\s*[\(\[][^\)\]]*\b(sped up|speed up|slowed|reverb|nightcore|remix|remastered|remaster|version|versions|edit)\b[^\)\]]*[\)\]]|\s+-\s+(sped up|slowed|[^-]*remix|[^-]*version)\s*$/gi;
+
+/** The song behind every take of it: "DOD (Sped Up)" and "DOD" share one key. */
+export function baseSongKey(song: string, artist: string): string {
+  return `${plainKey(artist)}|${plainKey(song.replace(VERSION_SUFFIX, "").replace(TAKE_TAG, ""))}`;
+}
+
+/** True when Apple's top results hold two takes of one song, like "DOD" and "DOD (Sped Up)". */
+export function hasSeveralTakes(catalog: CatalogSong[], top = 8): boolean {
+  const seen = new Map<string, string>();
+  for (const s of catalog.slice(0, top)) {
+    const base = baseSongKey(s.trackName, s.artistName), exact = songKey(s);
+    const prev = seen.get(base);
+    if (prev !== undefined && prev !== exact) return true;
+    seen.set(base, exact);
+  }
+  return false;
+}
+
+/**
+ * Every take of a song together, the most played first: when a sped-up version has far more views
+ * than the original (as on Spotify and Shazam), it leads. Songs keep the place of their best-ranked take.
+ */
+export function popularFirst<T>(items: T[], key: (item: T) => string, views: (item: T) => number | null | undefined): T[] {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const k = key(item);
+    const g = groups.get(k);
+    if (g) g.push(item); else groups.set(k, [item]);
+  }
+  return [...groups.values()].flatMap((g) =>
+    g.map((item, i) => ({ item, i, v: views(item) ?? -1 })).sort((a, b) => b.v - a.v || a.i - b.i).map((x) => x.item)
+  );
+}
+
+const TAKE_LABEL = /[\(\[]([^\)\]]*\b(?:sped up|speed up|slowed|reverb|nightcore|remix|version|edit)\b[^\)\]]*)[\)\]]|\s+-\s+(sped up|slowed(?: \+ reverb)?|[^-]*remix|[^-]*version)\s*$/i;
+
+/** True for a title that names another take of a song: "DOD (Sped Up)", "Song - Slowed". */
+export function isTake(c: Candidate): boolean {
+  return TAKE_LABEL.test(c.title.replace(/\s*\|.*$/, ""));
+}
+
+/**
+ * Another take of a song ("DOD (Sped Up)") posted by the same channel that posted the song's
+ * official release ("JT - DOD (Official Audio)" on JTWORLD). Apple often doesn't list these takes,
+ * yet they are the artist's own and sometimes the popular one. Shown as "DOD (Sped Up)" by the artist.
+ */
+export function channelTake(c: Candidate, official: { c: Candidate; o: OfficialScore }[]): OfficialScore | null {
+  const label = c.title.replace(/\s*\|.*$/, "").match(TAKE_LABEL);
+  if (!label || !isSongLength(c.durationSeconds)) return null;
+  const { song } = guessSongArtist(c.title, c.channel);
+  const tag = cleanText(label[1] ?? label[2], 40).replace(/\b\w/g, (x) => x.toUpperCase());
+  for (const x of official) {
+    if (!x.o.release || x.c.channel !== c.channel || x.c.videoId === c.videoId) continue;
+    const { song: releaseSong, artist } = x.o.release;
+    if (baseSongKey(song, artist) !== baseSongKey(releaseSong, artist)) continue;
+    return {
+      score: Math.max(MIN_OFFICIAL_SCORE, x.o.score - 5),
+      match: null,
+      release: { song: `${releaseSong.replace(TAKE_LABEL, "").trim()} (${tag})`, artist },
+      reasons: ["Another take on the artist's own channel"],
+    };
+  }
+  return null;
+}
 
 /** Apple's songs, one per song (the first album wins), in Apple's order. */
 export function uniqueSongs(catalog: CatalogSong[]): CatalogSong[] {

@@ -25,6 +25,11 @@ import {
   searchedArtist,
   artistSongOrder,
   rankArtistSongs,
+  baseSongKey,
+  channelTake,
+  isTake,
+  hasSeveralTakes,
+  popularFirst,
   albumHits,
   type AlbumHit,
   albumSongOrder,
@@ -384,7 +389,9 @@ async function songSearch(typed: string, token: string): Promise<Pick[]> {
   const known = await knownVideos(songs);
   const top = songs.slice(0, 6);
   // (Not for an artist: their known songs are only a few of their hits.)
-  if (!artist && top.length >= 3 && known.has(songKey(top[0])) && top.filter((s) => known.has(songKey(s))).length >= Math.min(4, top.length)) {
+  // (Nor when the search holds two takes of a song, like "DOD" and "DOD (Sped Up)": saved videos
+  // carry no view counts, and the most played take should lead.)
+  if (!artist && !hasSeveralTakes(typedCatalog) && top.length >= 3 && known.has(songKey(top[0])) && top.filter((s) => known.has(songKey(s))).length >= Math.min(4, top.length)) {
     const hits = songs.flatMap((s) => known.get(songKey(s)) ?? []);
     return hits.map((c) => ({
       track: { videoId: c.videoId, title: c.title, channel: c.channel, thumbnailUrl: c.thumbnailUrl, durationSeconds: c.durationSeconds },
@@ -407,6 +414,25 @@ async function songSearch(typed: string, token: string): Promise<Pick[]> {
     const { song, artist } = guessSongArtist(x.c.title, x.c.channel);
     x.o = officialScore(x.c, await itunes(`${artist} ${song}`, 25));
   });
+  // Other takes of a found song on the same official channel ("DOD (Sped Up)"), which Apple may
+  // not list: the official release already shows they are what was searched for.
+  const official = scored.filter((x) => x.o.release && x.o.score >= MIN_OFFICIAL_SCORE);
+  const shown = new Set(official.map((x) => x.c.videoId));
+  // A search for the take itself ("dod sped up") can leave out the channel's official release:
+  // look that one up too, only to vouch for the take (it isn't shown).
+  const takeChannels = new Set(candidates.filter((c) => !shown.has(c.videoId) && isTake(c)).map((c) => c.channel));
+  const siblings = candidates.filter((c) => takeChannels.has(c.channel) && !shown.has(c.videoId) && !isTake(c)).slice(0, 3);
+  const vouchers = [...official];
+  await mapLimited(siblings, 3, async (c) => {
+    const { song, artist } = guessSongArtist(c.title, c.channel);
+    const o = officialScore(c, await itunes(`${artist} ${song}`, 25));
+    if (o.release && o.score >= MIN_OFFICIAL_SCORE) vouchers.push({ c, rank: 0, o });
+  });
+  candidates.forEach((c, rank) => {
+    if (shown.has(c.videoId)) return;
+    const o = channelTake(c, vouchers);
+    if (o) scored.push({ c, rank, o });
+  });
   const best = new Map<string, { c: Candidate; o: OfficialScore; order: number }>();
   for (const { c, rank, o } of scored) {
     if (!o.release || o.score < MIN_OFFICIAL_SCORE) continue;
@@ -414,7 +440,11 @@ async function songSearch(typed: string, token: string): Promise<Pick[]> {
     const prev = best.get(key);
     if (!prev || o.score > prev.o.score) best.set(key, { c, o, order: prev ? Math.min(prev.order, rank) : rank });
   }
-  const kept = [...best.values()].sort((a, b) => a.order - b.order).slice(0, 12);
+  const kept = popularFirst(
+    [...best.values()].sort((a, b) => a.order - b.order),
+    (k) => baseSongKey(k.o.release!.song, k.o.release!.artist),
+    (k) => k.c.views,
+  ).slice(0, 12);
 
   const releases = kept.map((k) => ({ c: asRelease(k.c, k.o), o: k.o }));
   await saveTracks(releases.map((r) => r.c));
