@@ -236,6 +236,7 @@ final class AppModel: ObservableObject {
         // Menus show whether an episode is playing; the clock ticking doesn't need to redraw them.
         podcast.$isPlaying.removeDuplicates().map { _ in () }
             .merge(with: podcast.$episode.map { $0?.id }.removeDuplicates().map { _ in () })
+            .merge(with: podcast.$palette.removeDuplicates().map { _ in () })
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -386,6 +387,12 @@ final class AppModel: ObservableObject {
             return
         }
         row.action?()
+    }
+
+    /// The colours the whole app takes: the episode's cover while a podcast is what you're
+    /// listening to, otherwise the song's.
+    var bodyPalette: AlbumPalette? {
+        podcastInCharge ? (podcast.palette ?? player.palette) : player.palette
     }
 
     /// The wheel's play, back and ahead buttons drive the episode while one is the thing you're listening to.

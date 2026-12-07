@@ -158,6 +158,10 @@ struct PodcastNowPlaying: View {
 
     private let barCount = 44
 
+    private var ink: AlbumPalette? { podcast.palette }
+    private var accent: Color { ink?.accent ?? PodcastTheme.accent }
+    private var soft: Color { ink?.subtext ?? PodcastTheme.soft }
+
     var body: some View {
         if let e = podcast.episode {
             ScrollView {
@@ -168,14 +172,14 @@ struct PodcastNowPlaying: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(e.showName.uppercased())
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(PodcastTheme.accent)
+                                .foregroundStyle(accent)
                                 .lineLimit(1)
                             Text(e.title)
                                 .font(.system(size: 16, weight: .bold))
                                 .foregroundStyle(.white)
                                 .lineLimit(3)
                             if let date = PodcastFormat.date(e.releaseDate) {
-                                Text(date).font(.system(size: 11)).foregroundStyle(PodcastTheme.soft)
+                                Text(date).font(.system(size: 11)).foregroundStyle(soft)
                             }
                         }
                         Spacer(minLength: 0)
@@ -189,7 +193,7 @@ struct PodcastNowPlaying: View {
                         Text(podcast.duration > 0 ? "-" + PodcastFormat.clock(podcast.duration - podcast.elapsed) : "--:--")
                     }
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(PodcastTheme.soft)
+                    .foregroundStyle(soft)
                     HStack(spacing: 10) {
                         Spacer(minLength: 0)
                         pill("gobackward.15", label: "Back 15 seconds") { podcast.skip(-15) }
@@ -198,7 +202,7 @@ struct PodcastNowPlaying: View {
                                 .font(.system(size: 13, weight: .heavy))
                                 .foregroundStyle(PodcastTheme.deep)
                                 .frame(minWidth: 58, minHeight: 36)
-                                .background(Capsule().fill(PodcastTheme.accent))
+                                .background(Capsule().fill(accent))
                         }
                         .accessibilityLabel("Speed \(rateText)")
                         pill("goforward.30", label: "Ahead 30 seconds") { podcast.skip(30) }
@@ -207,13 +211,24 @@ struct PodcastNowPlaying: View {
                     if let summary = e.summary, !summary.isEmpty {
                         Text(summary)
                             .font(.system(size: 12))
-                            .foregroundStyle(PodcastTheme.soft)
+                            .foregroundStyle(soft)
                             .lineLimit(6)
                     }
                 }
                 .padding(14)
             }
-            .background(LinearGradient(colors: [PodcastTheme.mid, PodcastTheme.deep], startPoint: .topLeading, endPoint: .bottomTrailing))
+            // The cover's colours, as a song's cover colours Now Playing.
+            .background {
+                ZStack {
+                    LinearGradient(colors: [PodcastTheme.mid, PodcastTheme.deep], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    if let ink {
+                        AlbumBackdrop(palette: ink)
+                            .id(ink)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.9), value: ink)
+            }
         } else {
             VStack(spacing: 6) {
                 Image(systemName: "mic").font(.system(size: 26, weight: .bold)).foregroundStyle(Theme.rowSubtext)
@@ -241,7 +256,7 @@ struct PodcastNowPlaying: View {
                     let x = Double(i)
                     let h = 0.25 + 0.75 * abs(sin(x * 1.7 + seed) * cos(x * 0.4 + seed / 7))
                     RoundedRectangle(cornerRadius: 1)
-                        .fill(Double(i) / Double(barCount) < progress ? PodcastTheme.accent : Color.white.opacity(0.22))
+                        .fill(Double(i) / Double(barCount) < progress ? accent : Color.white.opacity(0.22))
                         .frame(height: geo.size.height * h)
                 }
             }
