@@ -471,7 +471,10 @@ final class AppModel: ObservableObject {
             var rows: [Row] = [
                 Row(id: "search", title: "Search", trailing: .chevron) { [weak self] in self?.push(.search) },
             ]
-            rows.append(Row(id: "moods", title: "Mood", subtitle: "Playlists that learn what you like", trailing: .chevron) { [weak self] in self?.openMoods() })
+            // Moods are made from your likes: with none yet there is nothing to make them from.
+            if !likedIds.isEmpty {
+                rows.append(Row(id: "moods", title: "Mood", subtitle: "Your likes, picked for a mood", trailing: .chevron) { [weak self] in self?.openMoods() })
+            }
             if player.current == nil, let last = local.lastResults {
                 rows.append(Row(id: "last", title: "Last Search", subtitle: last.query, trailing: .chevron) { [weak self] in self?.push(.results(last)) })
             }

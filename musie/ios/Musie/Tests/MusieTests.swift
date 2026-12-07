@@ -476,6 +476,9 @@ final class AppModelTests: XCTestCase {
 
     func testMainMenuOffersMoodInsteadOfNowPlaying() {
         let (model, _) = makeModel()
+        // Moods are made from your likes: no likes, no Mood.
+        XCTAssertFalse(model.rows(for: .main).map(\.id).contains("moods"))
+        model.toggleLike(makePick("zzzzzzzzzzz", score: 80))
         let ids = model.rows(for: .main).map(\.id)
         XCTAssertEqual(Array(ids.prefix(2)), ["search", "moods"])
         XCTAssertFalse(ids.contains("now"))
@@ -515,6 +518,19 @@ final class AppModelTests: XCTestCase {
         for _ in 0..<100 where api.moodSignals.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(api.moodSignals.first?.signal, .liked)
         XCTAssertEqual(api.moodSignals.first?.title, "September")
+    }
+
+    func testMoodSongsFromLikesPlayTheirOwnVideoWithoutALookUp() async {
+        let (model, api) = makeModel()
+        var song = InspiredSong(title: "Sin Pijama", artist: "Becky G", year: nil, album: nil, artworkUrl: nil)
+        song.videoId = "ccccccccccc"
+        api.nextMood = MoodPlaylist(name: "Late Heat", brief: "Latin pop", songs: [song], tunedBy: 0)
+        model.openMoods()
+        model.activate(Mood.all.firstIndex { $0.id == "party" }!)
+        for _ in 0..<100 where model.moods.playlist == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        model.activate(0)
+        for _ in 0..<100 where model.player.current == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.player.current?.id, "ccccccccccc")
     }
 
     func testLikeTogglesLocallyAndOnServer() async throws {

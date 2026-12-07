@@ -532,8 +532,13 @@ export const INSPIRED_SCHEMA = {
   },
 };
 
-/** Cleans the AI's playlist: drops the seed song, blanks and repeats, keeps at most two per artist and 20 in all. */
-export function sanitizeInspired(raw: unknown, seed: { title: string; artist: string }): InspiredPlaylist {
+/** The lead artist, as a key: "Becky G & NATTI NATASHA", "Becky G feat. X" → "becky g". */
+export function leadArtistKey(artist: string): string {
+  return plainWords(artist.replace(/\s+(&|x|feat\.?|ft\.?|featuring|with|y|and)\s.*$/i, "").replace(/\s*,.*$/, "")).join(" ");
+}
+
+/** Cleans the AI's playlist: drops the seed song, blanks and repeats, keeps at most `maxPerArtist` per (lead) artist and `max` in all. */
+export function sanitizeInspired(raw: unknown, seed: { title: string; artist: string }, maxPerArtist = 2, max = 20): InspiredPlaylist {
   const r = (raw ?? {}) as { brief?: unknown; name?: unknown; songs?: unknown };
   const seedKey = plainWords(seed.title).join(" ");
   const seen = new Set<string>();
@@ -547,13 +552,13 @@ export function sanitizeInspired(raw: unknown, seed: { title: string; artist: st
     if (!titleKey || (titleKey === seedKey && overlap(seed.artist, artist) >= 0.5)) continue;
     const key = `${titleKey}|${plainWords(artist).join(" ")}`;
     if (seen.has(key)) continue;
-    const artistKey = plainWords(artist).join(" ");
-    if ((perArtist.get(artistKey) ?? 0) >= 2) continue;
+    const artistKey = leadArtistKey(artist) || plainWords(artist).join(" ");
+    if ((perArtist.get(artistKey) ?? 0) >= maxPerArtist) continue;
     seen.add(key);
     perArtist.set(artistKey, (perArtist.get(artistKey) ?? 0) + 1);
     const year = Number((s as any)?.year);
     songs.push({ title, artist, year: Number.isInteger(year) && year > 1900 && year < 2100 ? year : null, album: null, artworkUrl: null });
-    if (songs.length >= 20) break;
+    if (songs.length >= max) break;
   }
   const name = cleanText(r.name, 40).replace(/^["“]|["”]$/g, "") || `Inspired by ${seed.title}`;
   return { seed, name, brief: cleanText(r.brief, 500), songs };
@@ -979,3 +984,68 @@ Then follow your brief exactly and pick 20 songs:
 - Mostly well-known songs that fit the mood perfectly, plus a few deeper cuts with the same feel.
 - Order them so the playlist flows, the strongest fits first.
 Also give the playlist a short, evocative name (2-4 words, no quotes, not just the mood's name).`;
+
+// ---------- Auto playlist from the listener's likes ----------
+
+/** A liked track as the AI sees it: its clean song and artist (raw YouTube titles are tidied). */
+export function likedSong(title: string, channel: string): { title: string; artist: string } {
+  const { song, artist } = guessSongArtist(title, channel);
+  return { title: cleanText(song || title, 100), artist: cleanText(artist || channel, 80) };
+}
+
+/**
+ * The AI's picks from the listener's liked songs (by their number in the list it was given), in the
+ * AI's order: unknown numbers and repeats dropped, and only one song per (lead) artist.
+ */
+export function pickFromLikes<T extends { title: string; artist: string }>(raw: unknown, likes: T[], max: number): T[] {
+  const picks = (raw as { picks?: unknown })?.picks;
+  const seen = new Set<number>();
+  const artists = new Set<string>();
+  const out: T[] = [];
+  for (const p of Array.isArray(picks) ? picks : []) {
+    const i = Number(p);
+    if (!Number.isInteger(i) || i < 0 || i >= likes.length || seen.has(i)) continue;
+    seen.add(i);
+    const artist = leadArtistKey(likes[i].artist) || plainKey(likes[i].artist);
+    if (artists.has(artist)) continue;
+    artists.add(artist);
+    out.push(likes[i]);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** The AI's answer when it picks from the listener's likes: a brief, a name, and the songs' numbers. */
+export const PICKS_SCHEMA = {
+  name: "picks_from_likes",
+  strict: true,
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["brief", "name", "picks"],
+    properties: {
+      brief: { type: "string" },
+      name: { type: "string" },
+      picks: { type: "array", items: { type: "integer" } },
+    },
+  },
+};
+
+export const LIKES_PROMPT = `You build a playlist for a listener using ONLY the songs they liked.
+
+You get their liked songs, numbered from 0. Pick from that list and nothing else: never add a song that isn't on it.
+- Exactly one song per artist: when an artist has several liked songs, keep the one that fits the playlist best (the studio version over a live or lyric upload).
+- Use up to 25 songs; with fewer artists than that, one song from every artist.
+- Order them so the playlist flows: group songs that sound alike, and move gently between genres.
+Return their numbers in that order as picks, a one-sentence brief on the playlist's sound, and a short, evocative name (2-4 words, no quotes).`;
+
+export const MOOD_LIKES_PROMPT = `You build a playlist for one mood using ONLY the songs the listener liked.
+
+You get the mood, the sound it calls for, the listener's liked songs numbered from 0, and what they did with earlier picks for this mood:
+- loved: songs they listened through or liked in this mood. Pick these again when they fit, and favour songs like them.
+- skipped: songs they skipped in this mood. Never pick them.
+Pick from the liked list and nothing else: never add a song that isn't on it.
+- Only songs that really fit the mood. Fewer songs that fit beat more that don't; never fewer than 5 when the list has 5 artists.
+- Exactly one song per artist.
+- At most 20 songs, the strongest fits first, ordered so the playlist flows.
+Return their numbers in that order as picks, a one-sentence brief on the sound, and a short, evocative name (2-4 words, no quotes, not just the mood's name).`;
