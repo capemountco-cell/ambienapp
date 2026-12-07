@@ -44,14 +44,15 @@ struct ClickWheel: View {
     }
 
     private var ring: some View {
-        // Frosted glass over the album-coloured body: the colours show through, softened.
+        // Clear glass tinted with the song's accent: the backdrop's colours pass straight through,
+        // so the wheel belongs to every cover instead of sitting on it as a grey disc.
         Circle()
-            .fill(.ultraThinMaterial)
-            .overlay(Circle().fill(LinearGradient(colors: [.white.opacity(0.10), .white.opacity(0.03)], startPoint: .top, endPoint: .bottom)))
-            .overlay(Circle().strokeBorder(LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.06)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .fill(RadialGradient(colors: [.white.opacity(0.08), .white.opacity(0.02)], center: UnitPoint(x: 0.5, y: 0.3), startRadius: 0, endRadius: diameter * 0.6))
+            .overlay(Circle().fill(tint.opacity(0.06)))
+            .overlay(Circle().strokeBorder(LinearGradient(colors: [tint.opacity(0.30), tint.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
             .overlay(zoneHighlight)
             .overlay(scrollArc)
-            .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+            .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
             .contentShape(Circle())
             .gesture(dragGesture)
             .accessibilityElement()
@@ -91,7 +92,7 @@ struct ClickWheel: View {
     }
 
     private func labelColor(_ zone: WheelZone) -> Color {
-        pressedZone == zone ? tint : .white.opacity(0.72)
+        pressedZone == zone ? .white : tint.opacity(0.8)
     }
 
     private static func angle(for zone: WheelZone) -> Double? {
@@ -132,9 +133,10 @@ struct ClickWheel: View {
 
     private var centerButton: some View {
         Circle()
-            .fill(.black.opacity(centerPressed ? 0.42 : 0.30))
-            .overlay(Circle().fill(LinearGradient(colors: [.white.opacity(centerPressed ? 0.02 : 0.08), .clear], startPoint: .top, endPoint: .bottom)))
-            .overlay(Circle().strokeBorder(LinearGradient(colors: [.white.opacity(0.22), .white.opacity(0.05)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .fill(.black.opacity(centerPressed ? 0.26 : 0.16))
+            .overlay(Circle().fill(tint.opacity(0.05)))
+            .overlay(Circle().fill(LinearGradient(colors: [.white.opacity(centerPressed ? 0.02 : 0.06), .clear], startPoint: .top, endPoint: .bottom)))
+            .overlay(Circle().strokeBorder(LinearGradient(colors: [tint.opacity(0.24), tint.opacity(0.06)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
             .overlay(
                 // Inner shadow while held, so the button looks pushed in.
                 Circle()
@@ -143,7 +145,7 @@ struct ClickWheel: View {
                     .offset(y: 1.5)
                     .mask(Circle())
             )
-            .shadow(color: .black.opacity(centerPressed ? 0.05 : 0.25), radius: 4, y: 2)
+            .shadow(color: .black.opacity(centerPressed ? 0.04 : 0.14), radius: 4, y: 2)
             .frame(width: centerDiameter, height: centerDiameter)
             .scaleEffect(centerPressed ? 0.95 : 1)
             .animation(.easeOut(duration: 0.08), value: centerPressed)
