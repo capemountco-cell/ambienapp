@@ -526,9 +526,7 @@ struct NowPlayingDetail: View {
                         // Nothing left in the queue: the AI playlist carries on.
                         InspiredUpNext(inspired: model.inspired)
                     }
-                    Text("Scroll the wheel to scrub · centre for song info")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.rowSubtext)
+                    ScrubHint()
                     InspiredSection(inspired: model.inspired, accent: palette.accent)
                         .padding(.top, 6)
                 }
@@ -601,6 +599,37 @@ struct InspiredSection: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// "Scroll the wheel to scrub", centred, shown only the first time Now Playing opens, then faded out.
+struct ScrubHint: View {
+    @AppStorage("seenScrubHint") private var seen = false
+    @State private var visible = false
+    /// Shown on this visit: kept in the layout while it fades so nothing jumps.
+    @State private var showing = false
+
+    var body: some View {
+        Group {
+            if showing {
+                Text("Scroll the wheel to scrub · centre for song info")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.rowSubtext)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .opacity(visible ? 1 : 0)
+            }
+        }
+        .task {
+            guard !seen else { return }
+            seen = true
+            showing = true
+            withAnimation(.easeIn(duration: 0.3)) { visible = true }
+            try? await Task.sleep(for: .seconds(4))
+            withAnimation(.easeOut(duration: 0.8)) { visible = false }
+            try? await Task.sleep(for: .seconds(0.8))
+            withAnimation(.easeInOut(duration: 0.3)) { showing = false }
+        }
     }
 }
 
