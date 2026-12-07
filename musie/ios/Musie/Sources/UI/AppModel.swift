@@ -79,6 +79,8 @@ enum Screen: Hashable {
 struct Row: Identifiable {
     enum Trailing: Equatable {
         case none, chevron, score(Int), text(String), heart
+        /// Still loading: a small spinner where the chevron would be.
+        case spinner
         /// A song unliked from Liked Songs: still listed (tap the heart again to undo) until you leave.
         case heartOutline
     }
@@ -493,8 +495,11 @@ final class AppModel: ObservableObject {
                         self?.pickSuggestion(s)
                     }
                 }
-                if let live {
-                    if live.picks.isEmpty && !liveLoading {
+                // The search's one loading indicator: a row in the list, where the songs will appear.
+                // (The strip under the title bar stays hidden on this screen.)
+                let finding = Row(id: "loading", title: "Finding “\(typed)”…", trailing: .spinner)
+                if let live, !(live.picks.isEmpty && (liveLoading || busy != nil)) {
+                    if live.picks.isEmpty {
                         rows.append(Row(id: "none", title: "No matching songs", subtitle: "Musie only shows songs that really match"))
                     }
                     rows += live.picks.enumerated().map { i, p in
@@ -503,7 +508,7 @@ final class AppModel: ObservableObject {
                         }
                     }
                 } else {
-                    rows.append(Row(id: "loading", title: "Searching YouTube…"))
+                    rows.append(finding)
                 }
                 return rows
             }
@@ -1607,6 +1612,12 @@ final class AppModel: ObservableObject {
         playlists.insert(summary, at: 0)
         local.playlists = playlists
         persist()
+    }
+
+    /// True on Search once something is typed: its list then shows the one loading row
+    /// ("Finding “…”…"), so the strip under the title bar would only repeat it.
+    var loadingShownInList: Bool {
+        screen == .search && text.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2
     }
 
     private func perform(_ message: String, _ work: @escaping () async throws -> Void) {

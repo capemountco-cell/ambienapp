@@ -40,7 +40,7 @@ struct DeviceScreen: View {
             }
             // Loading never covers the screen: a slim strip under the title bar while the song and
             // menus stay visible and usable.
-            if let busy = model.busy {
+            if let busy = model.busy, !model.loadingShownInList {
                 BusyStrip(message: busy)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -574,6 +574,11 @@ struct RowView: View {
                 .foregroundStyle(selected ? .white : row.trailing == .heart ? Color.pink : Theme.rowSubtext)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 28, height: 28)
+        case .spinner:
+            ProgressView()
+                .controlSize(.small)
+                .tint(selected ? .white : Theme.rowSubtext)
+                .accessibilityLabel("Loading")
         }
     }
 }
