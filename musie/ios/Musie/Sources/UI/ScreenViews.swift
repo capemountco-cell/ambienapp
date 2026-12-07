@@ -9,6 +9,15 @@ struct DeviceScreen: View {
     @ObservedObject var player: PlayerController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// Screens that paint themselves dark right to the edge.
+    private var darkScreen: Bool {
+        switch model.screen {
+        case .nowPlaying, .podcastEpisode: return true
+        case .liked: return !model.likedList.isEmpty
+        default: return false
+        }
+    }
+
     /// Changes whenever another screen comes up.
     private var screenKey: String { "\(model.stack.count)|\(model.screen.title)" }
 
@@ -57,13 +66,10 @@ struct DeviceScreen: View {
                     .accessibilityHidden(true)
             }
         }
-        // The light base sits a point inside the curve: where it met the edge it showed through the
-        // corner's soft edge pixels as a white hairline under dark screens.
-        .background(
-            RoundedRectangle(cornerRadius: Theme.screenCorner - 1, style: .continuous)
-                .fill(Theme.screen)
-                .padding(1)
-        )
+        // The base fills the whole screen, edge to edge, so nothing above it (the title bar, the
+        // loading strip) sticks out past it. Under dark screens it's dark too, so the curve's soft
+        // edge pixels never show a light hairline.
+        .background(darkScreen ? Color.black : Theme.screen)
         .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: Theme.screenCorner, style: .continuous))
         .padding(7)
