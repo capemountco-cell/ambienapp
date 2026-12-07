@@ -295,7 +295,7 @@ export function scoreSong(query: string, c: Candidate, rank: number): SongScore 
   if (rank === 0) reasons.push("YouTube's top result");
 
   const lowerTitle = c.title.toLowerCase();
-  const official = / - topic$/i.test(c.channel) || /vevo$/i.test(c.channel) || /official (music )?(video|audio|visualizer)/i.test(c.title);
+  const official = / - topic$/i.test(c.channel) || /vevo$/i.test(c.channel) || /official (music )?(video|audio|visualizer)|v[ií]deo oficial|audio oficial/i.test(c.title);
   if (official) {
     score += 10;
     reasons.push("Official upload");
@@ -321,3 +321,141 @@ export function scoreSong(query: string, c: Candidate, rank: number): SongScore 
 
 /** The lowest scorecard score a song search will ever show. */
 export const MIN_SONG_SCORE = 50;
+
+// ---------- Official music: matching YouTube videos to Apple's catalog ----------
+
+/** One song from Apple's iTunes Search API. */
+export type CatalogSong = {
+  trackName: string;
+  artistName: string;
+  collectionName: string;
+  artworkUrl100: string | null;
+  trackTimeMillis: number | null;
+};
+
+export function catalogSongs(raw: unknown): CatalogSong[] {
+  const results = (raw as { results?: unknown[] })?.results;
+  if (!Array.isArray(results)) return [];
+  return results.flatMap((r: any) =>
+    typeof r?.trackName === "string" && typeof r?.artistName === "string"
+      ? [{
+        trackName: r.trackName,
+        artistName: r.artistName,
+        collectionName: typeof r.collectionName === "string" ? r.collectionName : "",
+        artworkUrl100: typeof r.artworkUrl100 === "string" ? r.artworkUrl100 : null,
+        trackTimeMillis: typeof r.trackTimeMillis === "number" ? r.trackTimeMillis : null,
+      }]
+      : []
+  );
+}
+
+const BRACKETS = /\s*[\(\[][^\)\]]*[\)\]]/g;
+
+/** Words for matching: lower case, accents and bracketed parts removed. */
+export function plainWords(text: string): string[] {
+  return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(BRACKETS, " ")
+    .split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+/** Share of `wanted`'s words that appear in `candidate`. */
+export function overlap(wanted: string, candidate: string): number {
+  const w = new Set(plainWords(wanted));
+  if (w.size === 0) return 0;
+  const c = new Set(plainWords(candidate));
+  let hit = 0;
+  for (const x of w) if (c.has(x)) hit++;
+  return hit / w.size;
+}
+
+/** "FUERZA REGIDA - QUE NO QUEDE HUELLA (LIVE SESSION)" on "FUERZA REGIDA" → song and artist guesses. */
+export function guessSongArtist(title: string, channel: string): { song: string; artist: string } {
+  let artist = channel.replace(/\s*-\s*topic$/i, "").replace(/vevo$/i, "").replace(/\s+official$/i, "").trim();
+  let song = title.replace(BRACKETS, "").trim();
+  const dash = song.match(/^(.+?)\s+[-–—|]\s+(.+)$/);
+  if (dash) {
+    artist = dash[1].trim();
+    song = dash[2].trim();
+  }
+  song = song.replace(/\s+(ft\.?|feat\.?|featuring)\s.*$/i, "").replace(/\s*\|.*$/, "").trim();
+  // The lead artist only: "Bad Bunny x Jhay Cortez", "Anuel AA ft De la Rose" → "Bad Bunny", "Anuel AA".
+  artist = artist.replace(/\s+(ft\.?|feat\.?|featuring|x|&|with|y)\s.*$/i, "").replace(/\s*,.*$/, "").trim();
+  return { song, artist };
+}
+
+/** Words that mark a release as a different version of a song. */
+const VERSION = /\b(remix|live|acoustic|instrumental|sped up|slowed|karaoke|cover|a cappella|(?<!(?:album|single|radio|original|explicit|clean) )version)\b/i;
+
+/** A clean song and artist name for display, from Apple's catalog or from an official YouTube upload. */
+export type Release = { song: string; artist: string };
+
+export type OfficialScore = { score: number; match: CatalogSong | null; release: Release | null; reasons: string[] };
+
+const OFFICIAL_TITLE = /official (music )?(video|audio|visualizer|lyric video)|v[ií]deo oficial|audio oficial/i;
+
+/** A video's clean name, when YouTube itself shows it is an official upload (no Apple match needed). */
+function youtubeRelease(c: Candidate): { release: Release; reasons: string[] } | null {
+  const { song, artist } = guessSongArtist(c.title, c.channel);
+  if (!song || !artist) return null;
+  const topic = / - topic$/i.test(c.channel);
+  const vevo = /vevo$/i.test(c.channel);
+  const ownChannel = overlap(artist, c.channel) >= 0.5 || overlap(c.channel.replace(/\s+official$/i, ""), artist) >= 0.5;
+  // The artist's own channel name is cased as the artist writes it ("Bad Bunny", not "BAD BUNNY").
+  const channelName = c.channel.replace(/\s*-\s*topic$/i, "").replace(/\s+official$/i, "").trim();
+  if (topic) return { release: { song, artist: channelName }, reasons: ["Official artist channel (Topic)"] };
+  if (vevo && ownChannel) return { release: { song, artist }, reasons: ["VEVO"] };
+  if (ownChannel && OFFICIAL_TITLE.test(c.title)) return { release: { song, artist: channelName }, reasons: ["Official upload on the artist's channel"] };
+  return null;
+}
+
+/**
+ * How sure Musie is that a video is the official release of a real song, 0–100. It must match a song
+ * in Apple's catalog (title and artist) or be an official upload (Topic, VEVO, or "Official Video" on
+ * the artist's own channel); official channels, titles and a matching length add to the score, and
+ * covers, reactions, edits, fan lyric videos and the like take away.
+ */
+export function officialScore(c: Candidate, catalog: CatalogSong[]): OfficialScore {
+  const { song, artist } = guessSongArtist(c.title, c.channel);
+  const fullTitle = `${c.title} ${c.channel}`;
+  // The title without what follows "|" (often the album name).
+  const mainTitle = c.title.replace(/\s*\|.*$/, "");
+  let best: { fit: number; song: CatalogSong } | null = null;
+  for (const s of catalog) {
+    const titleFit = Math.max(overlap(song, s.trackName), overlap(s.trackName, song), overlap(s.trackName, mainTitle) === 1 ? 1 : 0);
+    const artistFit = Math.max(overlap(s.artistName, fullTitle), overlap(artist, s.artistName));
+    if (titleFit < 0.6 || artistFit < 0.5) continue;
+    // A plain video is never labelled as a remix, live take or other version of the song.
+    const version = s.trackName.match(VERSION);
+    if (version && !new RegExp(`\\b${version[1]}\\b`, "i").test(c.title)) continue;
+    const fit = titleFit * 2 + artistFit;
+    if (!best || fit > best.fit) best = { fit, song: s };
+  }
+  const yt = best ? null : youtubeRelease(c);
+  if (!best && !yt) return { score: 0, match: null, release: null, reasons: ["Not an official release"] };
+
+  const reasons = best ? ["Released song in Apple's catalog"] : yt!.reasons;
+  let score = best ? 55 : 50;
+  if (/ - topic$/i.test(c.channel)) { score += 25; reasons.push("Official artist channel (Topic)"); }
+  if (/vevo$/i.test(c.channel)) { score += 20; reasons.push("VEVO"); }
+  if (OFFICIAL_TITLE.test(c.title)) { score += 15; reasons.push("Official upload"); }
+  const releaseArtist = best ? best.song.artistName : yt!.release.artist;
+  if (overlap(releaseArtist, c.channel) >= 0.5) { score += 10; reasons.push("Uploaded by the artist"); }
+  const ms = best?.song.trackTimeMillis;
+  if (ms && c.durationSeconds !== null && Math.abs(ms / 1000 - c.durationSeconds) <= 20) { score += 10; reasons.push("Same length as the release"); }
+  const lowerTitle = c.title.toLowerCase();
+  const releaseTitle = (best ? best.song.trackName : yt!.release.song).toLowerCase();
+  for (const p of PENALTIES) {
+    if (p.pattern.test(lowerTitle) && !p.pattern.test(releaseTitle)) { score -= p.points; reasons.push(p.reason); }
+  }
+  if (/\b(lyrics?|letra)\b/.test(lowerTitle) && !/official|oficial/.test(lowerTitle)) { score -= 20; reasons.push("Fan lyric video"); }
+  if (c.durationSeconds !== null && !isSongLength(c.durationSeconds)) { score -= 25; reasons.push("Not song length"); }
+  const release = best ? { song: best.song.trackName, artist: best.song.artistName } : yt!.release;
+  return { score: Math.max(0, Math.min(100, score)), match: best?.song ?? null, release, reasons: [...new Set(reasons)] };
+}
+
+/** The lowest official-music score a video needs to be shown at all. */
+export const MIN_OFFICIAL_SCORE = 60;
+
+/** Apple's cover at a size that looks sharp on a phone. */
+export function bigArtwork(url: string | null): string | null {
+  return url ? url.replace(/\/\d+x\d+bb\./, "/600x600bb.") : null;
+}

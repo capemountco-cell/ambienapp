@@ -10,8 +10,15 @@
 // the X-Musie-Token header. Deployed with verify_jwt = false because of that.
 import postgres from "npm:postgres@3.4.5";
 import {
+  bigArtwork,
   type Candidate,
   cacheKey,
+  type CatalogSong,
+  catalogSongs,
+  guessSongArtist,
+  MIN_OFFICIAL_SCORE,
+  officialScore,
+  type OfficialScore,
   cleanText,
   decodeEntities,
   HttpError,
@@ -217,34 +224,105 @@ async function moodSearch(deviceId: string, mood: string, exclude: string[], rou
 
 // ---------- Song search and trending ----------
 
+/** Apple's iTunes catalog (no key needed). Answers are cached for a week; failures are not cached. */
+async function itunes(term: string, limit: number): Promise<CatalogSong[]> {
+  const clean = term.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 120);
+  if (!clean) return [];
+  const key = `itunes:${limit}:${clean}`;
+  const cached = await sql`select payload from musie.search_cache where cache_key = ${key} and created_at > now() - interval '7 days'`;
+  if (cached.length > 0) return cached[0].payload as CatalogSong[];
+  const url = new URL("https://itunes.apple.com/search");
+  url.searchParams.set("term", clean);
+  url.searchParams.set("entity", "song");
+  url.searchParams.set("limit", String(limit));
+  url.searchParams.set("country", "US");
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(8_000) });
+    if (!res.ok) {
+      console.error("itunes error", res.status);
+      return [];
+    }
+    const songs = catalogSongs(await res.json());
+    await sql`insert into musie.search_cache (cache_key, payload) values (${key}, ${sql.json(songs)})
+              on conflict (cache_key) do update set payload = excluded.payload, created_at = now()`;
+    return songs;
+  } catch (e) {
+    console.error("itunes failed", String(e));
+    return [];
+  }
+}
+
+/** A video shown under its release's name: Apple's title, artist and cover, YouTube's video. */
+function asRelease(c: Candidate, o: OfficialScore): Candidate {
+  if (!o.release) return c;
+  return {
+    ...c,
+    title: cleanText(o.release.song, 140),
+    channel: cleanText(o.release.artist, 80),
+    thumbnailUrl: bigArtwork(o.match?.artworkUrl100 ?? null) ?? c.thumbnailUrl,
+  };
+}
+
 /**
- * A plain song search: YouTube music results, each given Musie's relevance scorecard, best first.
- * Anything under MIN_SONG_SCORE is dropped, so an unrelated video never shows up.
+ * A plain song search that only ever shows official music: each YouTube result must be a song in
+ * Apple's catalog (title and artist) or an official upload (Topic, VEVO, the artist's own channel),
+ * must score as an official release, and is shown under a clean title and artist (Apple's cover
+ * when there is one). One video per song, in YouTube's order.
  */
 async function songSearch(query: string): Promise<Pick[]> {
-  const candidates = await searchYouTube(query);
-  const scored = candidates
-    .map((c, rank) => ({ c, s: scoreSong(query, c, rank) }))
-    .filter((x) => x.s.score >= MIN_SONG_SCORE)
-    .sort((a, b) => b.s.score - a.s.score)
-    .slice(0, 12);
-  await saveTracks(scored.map((x) => x.c));
+  const [candidates, catalog] = await Promise.all([searchYouTube(query), itunes(query, 25)]);
   const now = new Date().toISOString();
-  return scored.map(({ c, s }) => ({
+  const relevant = candidates.map((c, rank) => ({ c, rank })).filter((x) => scoreSong(query, x.c, x.rank).score >= MIN_SONG_SCORE);
+  // First against Apple's results for the search itself; videos not found there (an artist's older
+  // hits, say) are looked up one by one, a few at a time, cached.
+  const scored = relevant.map((x) => ({ ...x, o: officialScore(x.c, catalog) }));
+  const misses = scored.filter((x) => !x.o.match).slice(0, 8); // Apple's cover and name are preferred
+  await mapLimited(misses, 4, async (x) => {
+    const { song, artist } = guessSongArtist(x.c.title, x.c.channel);
+    x.o = officialScore(x.c, await itunes(`${artist} ${song}`, 25));
+  });
+  const best = new Map<string, { c: Candidate; o: OfficialScore; order: number }>();
+  for (const { c, rank, o } of scored) {
+    if (!o.release || o.score < MIN_OFFICIAL_SCORE) continue;
+    const key = `${o.release.song}|${o.release.artist}`.toLowerCase();
+    const prev = best.get(key);
+    if (!prev || o.score > prev.o.score) best.set(key, { c, o, order: prev ? Math.min(prev.order, rank) : rank });
+  }
+  const kept = [...best.values()].sort((a, b) => a.order - b.order).slice(0, 12);
+
+  const releases = kept.map((k) => ({ c: asRelease(k.c, k.o), o: k.o }));
+  await saveTracks(releases.map((r) => r.c));
+  return releases.map(({ c, o }) => ({
     track: { videoId: c.videoId, title: c.title, channel: c.channel, thumbnailUrl: c.thumbnailUrl, durationSeconds: c.durationSeconds },
     // Not stored: one search can run on every pause in typing. The id is not a UUID, so history
     // and playlists simply record the song without this scorecard.
-    scorecard: { id: `rel:${c.videoId}`, videoId: c.videoId, query, score: s.score, reasons: s.reasons, tags: s.tags, createdAt: now },
+    scorecard: { id: `rel:${c.videoId}`, videoId: c.videoId, query, score: o.score, reasons: o.reasons, tags: ["official"], createdAt: now },
   }));
 }
 
-/** The most popular music videos on YouTube right now. Cached for an hour per region. */
+/** Runs `work` over `items`, at most `limit` at a time, keeping order. */
+async function mapLimited<T, R>(items: T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await work(items[i]);
+    }
+  }));
+  return out;
+}
+
+/**
+ * The most popular official music on YouTube right now. Videos are cached for an hour per region;
+ * only official releases are shown (Apple's catalog or an official upload), under their clean names.
+ */
 async function trending(region: string): Promise<Pick[]> {
   const key = `trending:${region}`;
   const cached = await sql`select payload from musie.search_cache where cache_key = ${key} and created_at > now() - interval '1 hour'`;
   let candidates = cached.length > 0 ? cached[0].payload as Candidate[] : null;
   if (!candidates) {
-    const data = await youtube("videos", { part: "snippet,contentDetails,status", chart: "mostPopular", videoCategoryId: "10", regionCode: region, maxResults: "25" });
+    const data = await youtube("videos", { part: "snippet,contentDetails,status", chart: "mostPopular", videoCategoryId: "10", regionCode: region, maxResults: "30" });
     candidates = [];
     for (const v of (data.items as Array<Record<string, any>> | undefined) ?? []) {
       if (v.status?.embeddable === false) continue;
@@ -264,8 +342,21 @@ async function trending(region: string): Promise<Pick[]> {
     await sql`insert into musie.search_cache (cache_key, payload) values (${key}, ${sql.json(candidates)})
               on conflict (cache_key) do update set payload = excluded.payload, created_at = now()`;
   }
-  await saveTracks(candidates);
-  return candidates.map((c) => ({
+  const scored = await mapLimited(candidates, 4, async (c) => {
+    const { song, artist } = guessSongArtist(c.title, c.channel);
+    return { c, o: officialScore(c, await itunes(`${artist} ${song}`, 25)) };
+  });
+  const seen = new Set<string>();
+  const releases: Candidate[] = [];
+  for (const { c, o } of scored) {
+    if (!o.release || o.score < MIN_OFFICIAL_SCORE) continue;
+    const id = `${o.release.song}|${o.release.artist}`.toLowerCase();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    releases.push(asRelease(c, o));
+  }
+  await saveTracks(releases);
+  return releases.map((c) => ({
     track: { videoId: c.videoId, title: c.title, channel: c.channel, thumbnailUrl: c.thumbnailUrl, durationSeconds: c.durationSeconds },
     scorecard: null as unknown as ScorecardDTO,
   }));

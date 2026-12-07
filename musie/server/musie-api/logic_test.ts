@@ -137,5 +137,90 @@ Deno.test("scoreSong drops unrelated, reaction and cover videos", () => {
 });
 
 Deno.test("scoreSong matches a half-typed last word", () => {
-  assert(scoreSong("taylor sw", vid("Taylor Swift - Fortnight (Official Video)", "TaylorSwiftVEVO"), 0).score >= 80);
+  assert(scoreSong("taylor sw", ytVid("Taylor Swift - Fortnight (Official Video)", "TaylorSwiftVEVO"), 0).score >= 80);
+});
+
+// ---------- official music ----------
+import { guessSongArtist, MIN_OFFICIAL_SCORE, officialScore, type CatalogSong, bigArtwork } from "./logic.ts";
+
+const ytVid = (title: string, channel: string, durationSeconds: number | null = 200) => ({ videoId: "abcdefghijk", title, channel, description: "", thumbnailUrl: null, durationSeconds, publishedAt: null });
+const song = (trackName: string, artistName: string, secs = 200): CatalogSong => ({ trackName, artistName, collectionName: "Album", artworkUrl100: "https://x/100x100bb.jpg", trackTimeMillis: secs * 1000 });
+
+Deno.test("guessSongArtist reads Artist - Song titles and Topic channels", () => {
+  assertEquals(guessSongArtist("FUERZA REGIDA - QUE NO QUEDE HUELLA (LIVE SESSION)", "FUERZA REGIDA"), { song: "QUE NO QUEDE HUELLA", artist: "FUERZA REGIDA" });
+  assertEquals(guessSongArtist("NEW LIFE (feat. Ye)", "Don Toliver - Topic"), { song: "NEW LIFE", artist: "Don Toliver" });
+  assertEquals(guessSongArtist("Anuel AA ft Cosculluela, Chris Jedi | LOS DIABLOS", "Anuel AA").song.length > 0, true);
+});
+
+Deno.test("officialScore keeps official releases and drops covers and non-songs", () => {
+  const catalog = [song("NEW LIFE (feat. Ye)", "Don Toliver"), song("Que No Quede Huella", "Fuerza Regida", 190)];
+  const topic = officialScore(ytVid("NEW LIFE (feat. Ye)", "Don Toliver - Topic"), catalog);
+  assertEquals(topic.score >= MIN_OFFICIAL_SCORE, true);
+  assertEquals(topic.match?.artistName, "Don Toliver");
+  const live = officialScore(ytVid("FUERZA REGIDA - QUE NO QUEDE HUELLA (LIVE SESSION)", "FUERZA REGIDA", 188), catalog);
+  assertEquals(live.score >= MIN_OFFICIAL_SCORE, true);
+  const cover = officialScore(ytVid("NEW LIFE - Don Toliver (cover by Sam)", "Sam Sings"), catalog);
+  assertEquals(cover.score < MIN_OFFICIAL_SCORE, true);
+  const wrongArtist = officialScore(ytVid("Que No Quede Huella", "Bronco"), catalog);
+  assertEquals(wrongArtist.match, null);
+  const unknown = officialScore(ytVid("Studio vlog day 3", "Some Creator"), catalog);
+  assertEquals(unknown.score, 0);
+});
+
+Deno.test("bigArtwork asks Apple for a 600px cover", () => {
+  assertEquals(bigArtwork("https://x/a/100x100bb.jpg"), "https://x/a/600x600bb.jpg");
+  assertEquals(bigArtwork(null), null);
+});
+
+Deno.test("officialScore counts Spanish 'Video Oficial' uploads and reads 'Artist - Song | Album' titles", () => {
+  const catalog = [song("Tití Me Preguntó", "Bad Bunny", 243)];
+  const titi = officialScore(ytVid("Bad Bunny - Tití Me Preguntó (Video Oficial) | Un Verano Sin Ti", "Bad Bunny", 291), catalog);
+  assertEquals(titi.match?.trackName, "Tití Me Preguntó");
+  assertEquals(titi.reasons.includes("Official upload"), true);
+  assertEquals(titi.score >= MIN_OFFICIAL_SCORE, true);
+});
+
+Deno.test("officialScore never labels the original video as a remix, and searches by lead artist", () => {
+  const catalog = [song("Blinding Lights (Remix)", "The Weeknd & ROSALÍA"), song("Blinding Lights", "The Weeknd")];
+  const original = officialScore(ytVid("The Weeknd - Blinding Lights (Official Video)", "TheWeekndVEVO"), catalog);
+  assertEquals(original.match?.trackName, "Blinding Lights");
+  const onlyRemix = officialScore(ytVid("Bad Bunny - Soy Peor (Video Oficial)", "Bad Bunny"), [song("Soy Peor (Mambo Remix)", "Bad Bunny & Omega")]);
+  assertEquals(onlyRemix.match, null);
+  const remixVideo = officialScore(ytVid("Blinding Lights (Remix) - The Weeknd, ROSALÍA", "The Weeknd"), catalog);
+  assertEquals(remixVideo.match?.trackName, "Blinding Lights (Remix)");
+  assertEquals(guessSongArtist("BAD BUNNY x JHAY CORTEZ - DÁKITI (Video Oficial)", "Bad Bunny").artist, "BAD BUNNY");
+  assertEquals(guessSongArtist("Anuel AA ft De la Rose - SEXO NAMI", "Anuel AA"), { song: "SEXO NAMI", artist: "Anuel AA" });
+});
+
+Deno.test("officialScore ignores the album name after '|' in a title", () => {
+  const catalog = [song("Un Verano Sin Ti", "Bad Bunny"), song("Tití Me Preguntó", "Bad Bunny", 243)];
+  const titi = officialScore(ytVid("Bad Bunny - Tití Me Preguntó (Video Oficial) | Un Verano Sin Ti", "Bad Bunny", 291), catalog);
+  assertEquals(titi.match?.trackName, "Tití Me Preguntó");
+  const onlyAlbum = officialScore(ytVid("Bad Bunny - Tití Me Preguntó (Video Oficial) | Un Verano Sin Ti", "Bad Bunny", 291), [song("Un Verano Sin Ti", "Bad Bunny")]);
+  assertEquals(onlyAlbum.match, null);
+});
+
+Deno.test("officialScore skips other versions but keeps album and radio versions", () => {
+  const vid = ytVid("BAD BUNNY - SOY PEOR (Video Oficial)", "Bad Bunny");
+  assertEquals(officialScore(vid, [song("Soy Peor (Mambo Version)", "Omega & Bad Bunny")]).match, null);
+  assertEquals(officialScore(vid, [song("Soy Peor (Album Version)", "Bad Bunny")]).match?.trackName, "Soy Peor (Album Version)");
+});
+
+Deno.test("officialScore accepts official YouTube uploads that Apple's catalog lacks, under a clean name", () => {
+  const titi = officialScore(ytVid("Bad Bunny - Tití Me Preguntó (Video Oficial) | Un Verano Sin Ti", "Bad Bunny", 291), []);
+  assertEquals(titi.release, { song: "Tití Me Preguntó", artist: "Bad Bunny" });
+  assertEquals(titi.score >= MIN_OFFICIAL_SCORE, true);
+  const topic = officialScore(ytVid("Cantinero", "Anuel AA - Topic"), []);
+  assertEquals(topic.release, { song: "Cantinero", artist: "Anuel AA" });
+  const fanLyrics = officialScore(ytVid("Bad Bunny - DtMF (Letra)", "iPerol"), []);
+  assertEquals(fanLyrics.release, null);
+  const noMarker = officialScore(ytVid("LNMLDM - Hades66", "Random Uploads"), []);
+  assertEquals(noMarker.release, null);
+  const apple = officialScore(ytVid("NEW LIFE (feat. Ye)", "Don Toliver - Topic"), [song("NEW LIFE (feat. Ye)", "Don Toliver")]);
+  assertEquals(apple.release, { song: "NEW LIFE (feat. Ye)", artist: "Don Toliver" });
+});
+
+Deno.test("official uploads use the artist's channel name for clean casing", () => {
+  const dakiti = officialScore(ytVid("BAD BUNNY x JHAY CORTEZ - DÁKITI (Video Oficial)", "Bad Bunny", 214), []);
+  assertEquals(dakiti.release, { song: "DÁKITI", artist: "Bad Bunny" });
 });
