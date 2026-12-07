@@ -855,3 +855,46 @@ final class IdentifySongTests: XCTestCase {
         XCTAssertEqual(state.identified.count, 1)
     }
 }
+
+// MARK: Autocomplete
+
+struct FakeSuggest: Suggesting {
+    var answer: [String]
+    func suggestions(for text: String) async throws -> [String] { answer }
+}
+
+final class AutocompleteTests: XCTestCase {
+    func testCleanKeepsArtistsAndSongsFixesCaseAndDropsTalk() {
+        let raw = ["billie eilish", "billie eilish songs", "billie eilish karaoke", "billie eilish interview", "Billie Eilish", "billie eilish bad guy", "billie eilish ocean eyes", "billie eilish lovely"]
+        XCTAssertEqual(Autocomplete.clean(raw, typed: "bilie eil"), ["Billie Eilish", "Billie Eilish Songs", "Billie Eilish Bad Guy", "Billie Eilish Ocean Eyes"])
+    }
+
+    func testCleanDropsWhatWasTyped() {
+        XCTAssertEqual(Autocomplete.clean(["bad bunny", "bad bunny dtmf"], typed: "Bad  Bunny"), ["Bad Bunny Dtmf"])
+    }
+
+    func testParseReadsTheSuggestAnswer() {
+        let data = Data(#"["bad bun",["bad bunny","bad bunny dtmf"],[],{}]"#.utf8)
+        XCTAssertEqual(Autocomplete.parse(data), ["bad bunny", "bad bunny dtmf"])
+        XCTAssertEqual(Autocomplete.parse(Data("nope".utf8)), [])
+    }
+
+    @MainActor
+    func testSuggestionsShowUnderTheFieldAndPickingOneSearches() async throws {
+        let api = FakeAPI()
+        api.nextSongs = [makePick("aaaaaaaaaaa", score: 90)]
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("musie-ac-\(UUID().uuidString).json")
+        let settings = Settings(defaults: UserDefaults(suiteName: "musie-ac-\(UUID().uuidString)")!)
+        Haptics.enabled = false
+        let model = AppModel(api: api, settings: settings, store: LocalStore(url: url), suggester: FakeSuggest(answer: ["Billie Eilish"]))
+        model.push(.search)
+        model.text = "bilie"
+        for _ in 0..<50 where model.suggestions.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.rows(for: .search).dropFirst().first?.title, "Billie Eilish")
+        model.activate(1)
+        XCTAssertEqual(model.text, "Billie Eilish")
+        XCTAssertTrue(model.suggestions.isEmpty)
+        for _ in 0..<50 where api.songCalls.last != "Billie Eilish" { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(api.songCalls.last, "Billie Eilish")
+    }
+}

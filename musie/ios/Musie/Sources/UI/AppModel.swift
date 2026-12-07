@@ -96,6 +96,12 @@ final class AppModel: ObservableObject {
     /// Songs for what's in the search field, scored for relevance; nothing under 50 ever arrives.
     @Published private(set) var live: SearchResponse?
     @Published private(set) var liveLoading = false
+    /// Spelling help for what's typed in Search (free YouTube suggestions, asked by the phone).
+    @Published private(set) var suggestions: [String] = []
+    private var suggestTask: Task<Void, Never>?
+    /// Set while a picked suggestion fills the field, so it doesn't ask for suggestions again.
+    private var fillingSuggestion = false
+    let suggester: Suggesting?
     @Published private(set) var identifyState: IdentifyState = .idle
     private var identifyTask: Task<Void, Never>?
     let identifier: SongIdentifying
@@ -124,8 +130,9 @@ final class AppModel: ObservableObject {
         "focus without lyrics",
     ]
 
-    init(api: MusieAPI, settings: Settings, store: LocalStore, identifier: SongIdentifying? = nil) {
+    init(api: MusieAPI, settings: Settings, store: LocalStore, identifier: SongIdentifying? = nil, suggester: Suggesting? = nil) {
         self.api = api
+        self.suggester = suggester
         self.identifier = identifier ?? ShazamIdentifier()
         self.settings = settings
         self.store = store
@@ -334,6 +341,11 @@ final class AppModel: ObservableObject {
             var rows = [Row(id: "field", title: Screen.search.textPrompt!, isTextField: true)]
             let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if typed.count >= 2 {
+                rows += suggestions.map { s in
+                    Row(id: "suggest-\(s)", title: s, subtitle: "Suggested search", trailing: .chevron) { [weak self] in
+                        self?.pickSuggestion(s)
+                    }
+                }
                 if let live {
                     if live.picks.isEmpty && !liveLoading {
                         rows.append(Row(id: "none", title: "No matching songs", subtitle: "Musie only shows songs that really match"))
@@ -639,10 +651,38 @@ final class AppModel: ObservableObject {
         play(result.picks, at: index, mode: .relevance, query: nil)
     }
 
+    /// A suggestion picked: it fills the field and searches straight away, like pressing Return.
+    func pickSuggestion(_ suggestion: String) {
+        suggestTask?.cancel()
+        suggestions = []
+        fillingSuggestion = true
+        text = suggestion
+        fillingSuggestion = false
+        runSearch(suggestion)
+    }
+
+    private func loadSuggestions(_ query: String) {
+        suggestTask?.cancel()
+        guard let suggester, !fillingSuggestion, query.count >= 2 else {
+            suggestions = []
+            return
+        }
+        suggestTask = Task { [weak self] in
+            // Shorter than the search pause: suggestions should keep up with typing.
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            let found = (try? await suggester.suggestions(for: query)) ?? []
+            guard !Task.isCancelled, let self else { return }
+            self.suggestions = found
+            self.clampSelection()
+        }
+    }
+
     private func textChanged() {
         guard screen == .search else { return }
         liveTask?.cancel()
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        loadSuggestions(query)
         clampSelection()
         guard query.count >= 2 else {
             live = nil
