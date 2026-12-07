@@ -564,8 +564,16 @@ final class AppModel: ObservableObject {
         if player.state == .playing { player.togglePlayPause() }
         identifyState = .listening
         selections[selections.count - 1] = 0
+        player.microphoneInUse = true
         identifyTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                // A newer listen may have taken over; only the last one hands the audio back.
+                if self.identifyState != .listening {
+                    self.player.microphoneInUse = false
+                    self.player.reclaimAudio()
+                }
+            }
             do {
                 let song = try await self.identifier.identify()
                 guard !Task.isCancelled else { return }
@@ -591,6 +599,8 @@ final class AppModel: ObservableObject {
         identifyTask = nil
         identifier.cancel()
         identifyState = .idle
+        player.microphoneInUse = false
+        player.reclaimAudio()
     }
 
     /// Finds the identified song's official video and plays it; the other matches follow.
