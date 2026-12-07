@@ -21,6 +21,8 @@ final class PlayerController: NSObject, ObservableObject {
     @Published var notice: String?
     /// Apple's catalog entry for the current song (cover, clean title, artist, album), once found.
     @Published private(set) var album: AlbumInfo?
+    /// Colours from the current song's cover, which tint the whole app. Nil: plain black.
+    @Published private(set) var palette: AlbumPalette?
     private let albums = AlbumLookup()
 
     let webView: WKWebView
@@ -124,6 +126,7 @@ final class PlayerController: NSObject, ObservableObject {
         queue = saved
         state = .paused
         load(videoId: saved.current!.id, autoplay: false)
+        loadArtwork(for: saved.current!)
     }
 
     func togglePlayPause() {
@@ -233,6 +236,7 @@ final class PlayerController: NSObject, ObservableObject {
         state = .idle
         currentTime = 0
         duration = 0
+        palette = nil
         onQueueChange?(queue)
     }
 
@@ -308,12 +312,7 @@ final class PlayerController: NSObject, ObservableObject {
         state = .loading
         notice = nil
         album = nil
-        let albums = self.albums
-        Task { [weak self] in
-            let info = await albums.info(for: pick.track)
-            guard let self, self.current?.id == pick.id else { return }
-            self.album = info
-        }
+        loadArtwork(for: pick)
         load(videoId: pick.id, autoplay: autoplay)
         onQueueChange?(queue)
         if logPlay {
@@ -322,6 +321,24 @@ final class PlayerController: NSObject, ObservableObject {
             Task { try? await api.logPlay(pick, query: query) }
         }
         prefetchIfNeeded()
+    }
+
+    /// Apple's catalog entry and the cover's colours for `pick`. The video's thumbnail tints the
+    /// app at once; Apple's cover, when found, refines it.
+    private func loadArtwork(for pick: Pick) {
+        let albums = self.albums
+        Task { [weak self] in
+            await self?.loadPalette(from: pick.track.thumbnailUrl.flatMap(URL.init(string:)), for: pick)
+            let info = await albums.info(for: pick.track)
+            guard let self, self.current?.id == pick.id else { return }
+            self.album = info
+            if let art = info?.artworkURL { await self.loadPalette(from: art, for: pick) }
+        }
+    }
+
+    private func loadPalette(from url: URL?, for pick: Pick) async {
+        guard let url, let found = await PaletteLookup.shared.palette(for: url), current?.id == pick.id else { return }
+        palette = found
     }
 
     // MARK: JavaScript bridge

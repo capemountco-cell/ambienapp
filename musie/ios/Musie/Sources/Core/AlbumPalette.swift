@@ -5,9 +5,9 @@ import UIKit
 /// Colours taken from an album cover for the Now Playing backdrop: a main glow at the top, two
 /// softer ones in the bottom corners, and a light tint for accents. A black-and-white cover gives
 /// greys, so the backdrop stays neutral.
-struct AlbumPalette: Equatable {
+struct AlbumPalette: Hashable {
     /// Hue 0–1, saturation 0–1, brightness 0–1.
-    struct HSB: Equatable {
+    struct HSB: Hashable {
         var h: Double
         var s: Double
         var b: Double

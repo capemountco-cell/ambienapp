@@ -1,9 +1,15 @@
 import SwiftUI
+import UIKit
 
 /// The player body: screen on top, click wheel below, sized to fit any iPhone.
 struct RootView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var player: PlayerController
+
+    /// The phone's appearance setting, which the dark body would otherwise override.
+    private var systemScheme: ColorScheme {
+        UIScreen.main.traitCollection.userInterfaceStyle == .dark ? .dark : .light
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -32,11 +38,23 @@ struct RootView: View {
             }
             .frame(width: width, height: geo.size.height)
         }
+        // The screen and wheel keep the phone's own light or dark look; only the body goes dark.
+        .environment(\.colorScheme, systemScheme)
         .background(
-            LinearGradient(colors: Theme.bodyGradient(model.settings.theme), startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-                .animation(.easeInOut(duration: 0.35), value: model.settings.theme)
+            // Black until a song plays, then the song's cover colours, fading from one song to the next.
+            ZStack {
+                Color.black
+                if let palette = player.palette {
+                    AlbumBackdrop(palette: palette)
+                        .id(palette)
+                        .transition(.opacity)
+                }
+            }
+            .ignoresSafeArea()
+            .animation(.easeInOut(duration: 1.4), value: player.palette)
         )
+        // Light status bar text over the dark body.
+        .preferredColorScheme(.dark)
         .ignoresSafeArea(.keyboard)
     }
 }

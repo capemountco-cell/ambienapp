@@ -392,7 +392,7 @@ struct NowPlayingDetail: View {
     @ObservedObject var model: AppModel
     @ObservedObject var player: PlayerController
     /// Colours from the cover, which tint the whole screen.
-    @State private var palette = AlbumPalette.neutral
+    private var palette: AlbumPalette { player.palette ?? .neutral }
 
     private var artworkURL: URL? {
         player.album?.artworkURL ?? player.current?.track.thumbnailUrl.flatMap(URL.init(string:))
@@ -471,10 +471,7 @@ struct NowPlayingDetail: View {
             .background(AlbumBackdrop(palette: palette))
             // Light text on the dark, album-coloured screen.
             .environment(\.colorScheme, .dark)
-            .task(id: artworkURL) {
-                guard let url = artworkURL, let found = await PaletteLookup.shared.palette(for: url), !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: 0.9)) { palette = found }
-            }
+            .animation(.easeInOut(duration: 1.2), value: player.palette)
             .onAppear { model.inspired.visible = true }
             .onDisappear { model.inspired.visible = false }
         } else {
