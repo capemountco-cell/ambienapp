@@ -69,6 +69,11 @@ struct DeviceScreen: View {
                 IdentifyHeader(state: model.identifyState)
                 MenuList(model: model)
             }
+        case .myCode:
+            VStack(spacing: 0) {
+                FriendCodeCard(code: model.friendProfile?.code)
+                MenuList(model: model)
+            }
         case .liked where !model.likedList.isEmpty:
             CoverFlow(model: model)
         default:
@@ -299,11 +304,19 @@ struct MenuList: View {
         }
     }
 
+    private var fieldIcon: String {
+        switch model.screen {
+        case .addFriend: return "person.badge.plus"
+        case .friendName: return "person"
+        default: return "magnifyingglass"
+        }
+    }
+
     @ViewBuilder
     private func rowView(_ row: Row, index: Int, selected: Bool) -> some View {
         if row.isTextField {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
+                Image(systemName: fieldIcon)
                     .foregroundStyle(selected ? .white : Theme.accentInk)
                 TextField("", text: $model.text, prompt: Text(row.title).foregroundStyle(selected ? Color.white.opacity(0.8) : Theme.rowSubtext))
                     .focused($fieldFocused)
@@ -313,6 +326,7 @@ struct MenuList: View {
                     .foregroundStyle(selected ? .white : Theme.rowText)
                     .tint(selected ? .white : Theme.accentInk)
                     .autocorrectionDisabled()
+                    .textInputAutocapitalization(model.screen == .addFriend ? .characters : (model.screen == .friendName ? .words : .sentences))
             }
             .padding(.horizontal, 12)
             .frame(minHeight: Theme.rowHeight)
@@ -342,9 +356,9 @@ struct MenuList: View {
                 }
             }
             .contextMenu {
-                if let title = row.removeTitle, let remove = row.trailingAction {
+                if let title = row.removeTitle, let remove = row.removeAction ?? row.trailingAction {
                     Button(role: .destructive, action: remove) {
-                        Label(title, systemImage: "heart.slash")
+                        Label(title, systemImage: row.removeAction != nil ? "person.badge.minus" : "heart.slash")
                     }
                 }
             }

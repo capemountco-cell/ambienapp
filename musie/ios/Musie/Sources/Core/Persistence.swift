@@ -20,7 +20,10 @@ final class KeychainTokenStore: TokenStore, @unchecked Sendable {
         ]
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        let token = String(data: data, encoding: .utf8)
+        // The widgets ask the server for friends with the same token.
+        if let token, MusieShared.deviceToken != token { MusieShared.deviceToken = token }
+        return token
     }
 
     func save(_ token: String?) {
@@ -30,6 +33,7 @@ final class KeychainTokenStore: TokenStore, @unchecked Sendable {
             kSecAttrAccount as String: account,
         ]
         SecItemDelete(base as CFDictionary)
+        MusieShared.deviceToken = token
         guard let token, let data = token.data(using: .utf8) else { return }
         var add = base
         add[kSecValueData as String] = data

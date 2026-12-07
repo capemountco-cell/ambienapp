@@ -16,7 +16,10 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+      - path: Shared
       - path: Resources
+    dependencies:
+      - target: MusieWidgets
     info:
       path: Generated/Info.plist
       properties:
@@ -31,6 +34,9 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         ITSAppUsesNonExemptEncryption: false
         UIBackgroundModes: [audio]
+        CFBundleURLTypes:
+          - CFBundleURLName: app.musie.player
+            CFBundleURLSchemes: [musie]
         NSMicrophoneUsageDescription: Musie listens for a few seconds to recognise the song that's playing around you.
         MusieAPIBaseURL: https://qxicmbqqyedtggaowvrr.supabase.co/functions/v1/musie-api
     settings:
@@ -41,6 +47,28 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
+  MusieWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets
+      - path: Shared
+    info:
+      path: Generated/Widgets-Info.plist
+      properties:
+        CFBundleDisplayName: Musie
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.musie.player.widgets
+        PRODUCT_NAME: MusieWidgets
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
   MusieTests:
     type: bundle.unit-test
     platform: iOS

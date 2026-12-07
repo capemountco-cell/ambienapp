@@ -899,3 +899,42 @@ final class AutocompleteTests: XCTestCase {
         XCTAssertEqual(api.songCalls.last, "Billie Eilish")
     }
 }
+
+// MARK: Friends and widgets
+
+final class FriendsTests: XCTestCase {
+    func testFriendCodesReadAnyWay() {
+        XCTAssertEqual(FriendCode.normalize("k7q-4f2"), "K7Q4F2")
+        XCTAssertEqual(FriendCode.display("k7q4f2"), "K7Q-4F2")
+        XCTAssertTrue(FriendCode.isComplete(" K7Q 4F2 "))
+        XCTAssertFalse(FriendCode.isComplete("K7Q4"))
+    }
+
+    func testMusieLinksRoundTrip() {
+        let add = MusieLink.add(code: "k7q-4f2")
+        XCTAssertEqual(add.url.absoluteString, "musie://add/K7Q4F2")
+        XCTAssertEqual(MusieLink(url: add.url), .add(code: "K7Q4F2"))
+        let play = MusieLink.play(videoId: "dQw4w9WgXcQ", title: "Retrograde & Co", artist: "James Blake", artwork: nil)
+        XCTAssertEqual(MusieLink(url: play.url), play)
+        XCTAssertEqual(MusieLink(url: URL(string: "musie://friends")!), .friends)
+        XCTAssertNil(MusieLink(url: URL(string: "https://example.com")!))
+        XCTAssertNil(MusieLink(url: URL(string: "musie://add/123")!))
+    }
+
+    func testFriendCallsGoToTheFriendsFunction() async throws {
+        let api = HTTPMusieAPI(baseURL: URL(string: "https://x.supabase.co/functions/v1/musie-api")!, tokens: MemoryTokens())
+        let friends = try await api.makeRequest("GET", "/friends", body: nil, token: "tok")
+        XCTAssertEqual(friends.url?.absoluteString, "https://x.supabase.co/functions/v1/musie-friends/friends")
+        let search = try await api.makeRequest("POST", "/search", body: ["query": "x"], token: "tok")
+        XCTAssertEqual(search.url?.absoluteString, "https://x.supabase.co/functions/v1/musie-api/search")
+    }
+
+    func testFriendLine() {
+        let song = FriendNowPlaying(videoId: "dQw4w9WgXcQ", title: "Retrograde", artist: "James Blake", artworkUrl: nil, playing: true, duration: 200)
+        let live = FriendSnapshot(id: "a", name: "Maya", nowPlaying: song, updatedAt: Date().timeIntervalSince1970, live: true)
+        XCTAssertEqual(AppModel.friendLine(live), "Listening now · Retrograde · James Blake")
+        let none = FriendSnapshot(id: "b", name: nil, nowPlaying: nil, updatedAt: nil, live: false)
+        XCTAssertEqual(none.displayName, "Friend")
+        XCTAssertEqual(AppModel.friendLine(none), "Nothing played yet")
+    }
+}

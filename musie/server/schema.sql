@@ -88,3 +88,19 @@ alter table musie.playlist_items enable row level security;
 alter table musie.history enable row level security;
 alter table musie.likes enable row level security;
 alter table musie.search_cache enable row level security;
+
+-- Friends: anonymous devices link up with a six-character code; each shares what it's playing.
+alter table musie.devices add column if not exists display_name text;
+alter table musie.devices add column if not exists friend_code text unique;
+alter table musie.devices add column if not exists now_playing jsonb;
+alter table musie.devices add column if not exists now_playing_at timestamptz;
+
+create table if not exists musie.friends (
+  device_id uuid not null references musie.devices(id) on delete cascade,
+  friend_id uuid not null references musie.devices(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (device_id, friend_id),
+  check (device_id <> friend_id)
+);
+create index if not exists friends_friend_idx on musie.friends(friend_id);
+alter table musie.friends enable row level security;
