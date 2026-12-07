@@ -98,6 +98,8 @@ enum AlbumMatch {
 
 /// Looks songs up on itunes.apple.com and remembers the answers for this session.
 actor AlbumLookup {
+    /// Shared by screens that only want covers (Cover Flow), so a song is looked up once.
+    static let shared = AlbumLookup()
     private var cache: [String: AlbumInfo?] = [:]
     private let session: URLSession
 

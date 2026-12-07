@@ -69,6 +69,8 @@ struct DeviceScreen: View {
                 IdentifyHeader(state: model.identifyState)
                 MenuList(model: model)
             }
+        case .liked where !model.likedList.isEmpty:
+            CoverFlow(model: model)
         default:
             MenuList(model: model)
         }
@@ -1002,5 +1004,163 @@ struct RepeatFlash: View {
             .id(flash.id)
             .accessibilityHidden(true)
         }
+    }
+}
+
+/// Liked Songs as Cover Flow: the album covers stand in a row, the centre one flat and lit, its
+/// neighbours turned in and stacked, each with a reflection. The wheel (or a swipe) flips through
+/// them, the centre button plays, and the backdrop takes the centre cover's colours.
+struct CoverFlow: View {
+    @ObservedObject var model: AppModel
+    @State private var covers: [String: URL] = [:]
+    @State private var palette: AlbumPalette?
+    @State private var dragSteps = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var items: [LikeItem] { model.likedList }
+    private var centre: Int { min(max(0, model.selection), max(0, items.count - 1)) }
+
+    private func coverURL(_ item: LikeItem) -> URL? {
+        covers[item.track.videoId] ?? item.track.thumbnailUrl.flatMap(URL.init(string:))
+    }
+
+    var body: some View {
+        let rows = model.rows(for: .liked)
+        let ink = palette ?? .neutral
+        GeometryReader { geo in
+            let side = min(geo.size.width * 0.52, geo.size.height * 0.46)
+            VStack(spacing: 0) {
+                Spacer(minLength: 6)
+                ZStack {
+                    ForEach(Array(items.enumerated()), id: \.element.track.videoId) { i, item in
+                        let d = i - centre
+                        if abs(d) <= 4 {
+                            cover(item, offset: d, side: side, width: geo.size.width, row: rows.indices.contains(i) ? rows[i] : nil, index: i)
+                        }
+                    }
+                }
+                .frame(width: geo.size.width, height: side * 1.38)
+                .contentShape(Rectangle())
+                .gesture(swipe(side: side))
+                Spacer(minLength: 4)
+                caption(rows: rows, ink: ink)
+                Spacer(minLength: 8)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .background(AlbumBackdrop(palette: ink))
+        .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86), value: centre)
+        .animation(.easeInOut(duration: 0.9), value: palette)
+        .task(id: Set(window.map(\.track.videoId))) { await loadCovers() }
+        .task(id: items.indices.contains(centre) ? coverURL(items[centre]) : nil) {
+            guard items.indices.contains(centre), let url = coverURL(items[centre]) else { return }
+            if let found = await PaletteLookup.shared.palette(for: url) { palette = found }
+        }
+    }
+
+    /// The covers near the centre, worth fetching album art for.
+    private var window: ArraySlice<LikeItem> {
+        guard !items.isEmpty else { return [] }
+        return items[max(0, centre - 4)...min(items.count - 1, centre + 4)]
+    }
+
+    private func loadCovers() async {
+        for item in window where covers[item.track.videoId] == nil {
+            if let art = await AlbumLookup.shared.info(for: item.track)?.artworkURL {
+                covers[item.track.videoId] = art
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cover(_ item: LikeItem, offset d: Int, side: CGFloat, width: CGFloat, row: Row?, index: Int) -> some View {
+        let sign = CGFloat(d.signum())
+        let distance = CGFloat(abs(d))
+        let x = d == 0 ? 0 : sign * (side * 0.62 + (distance - 1) * side * 0.24)
+        let url = coverURL(item)
+        Button {
+            Haptics.select()
+            model.activate(index)
+        } label: {
+            VStack(spacing: 2) {
+                AlbumCover(url: url, size: side, corner: 4)
+                AlbumCover(url: url, size: side, corner: 4)
+                    .scaleEffect(x: 1, y: -1)
+                    .frame(width: side, height: side * 0.32, alignment: .top)
+                    .clipped()
+                    .mask(LinearGradient(colors: [.black.opacity(0.32), .clear], startPoint: .top, endPoint: .bottom))
+                    .accessibilityHidden(true)
+            }
+            .shadow(color: .black.opacity(d == 0 ? 0.35 : 0.2), radius: 14, y: 10)
+        }
+        .buttonStyle(.plain)
+        .rotation3DEffect(.degrees(Double(-sign) * 62), axis: (x: 0, y: 1, z: 0), anchor: .center, perspective: 0.55)
+        .scaleEffect(d == 0 ? 1 : 0.84)
+        .brightness(d == 0 ? 0 : -min(0.45, 0.16 + Double(distance) * 0.07))
+        .offset(x: x, y: -side * 0.08)
+        .zIndex(Double(-abs(d)))
+        .accessibilityLabel("\(item.track.title), \(item.track.channel)")
+        .accessibilityHint("Plays this song")
+        .accessibilityAddTraits(d == 0 ? .isSelected : [])
+        .contextMenu {
+            if let row, let title = row.removeTitle, let remove = row.trailingAction {
+                Button(role: .destructive, action: remove) { Label(title, systemImage: "heart.slash") }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func caption(rows: [Row], ink: AlbumPalette) -> some View {
+        if items.indices.contains(centre) {
+            let item = items[centre]
+            let row = rows.indices.contains(centre) ? rows[centre] : nil
+            let liked = row?.trailing != .heartOutline
+            HStack(spacing: 10) {
+                Color.clear.frame(width: 36, height: 36)
+                VStack(spacing: 3) {
+                    Text(item.track.title)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(ink.text)
+                        .lineLimit(1)
+                    Text(item.track.channel)
+                        .font(.system(size: 13))
+                        .foregroundStyle(ink.subtext)
+                        .lineLimit(1)
+                    Text("\(centre + 1) of \(items.count)")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(ink.subtext.opacity(0.8))
+                        .padding(.top, 2)
+                }
+                .frame(maxWidth: .infinity)
+                .id(item.track.videoId)
+                .transition(.opacity)
+                Button {
+                    Haptics.select()
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { row?.trailingAction?() }
+                } label: {
+                    Image(systemName: liked ? "heart.fill" : "heart")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(ink.text)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(liked ? "Unlike \(item.track.title)" : "Like \(item.track.title) again")
+            }
+            .padding(.horizontal, 14)
+        }
+    }
+
+    /// A swipe flips covers, about one per cover-width-fifth dragged.
+    private func swipe(side: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                let steps = Int((-value.translation.width / (side * 0.3)).rounded(.towardZero))
+                if steps != dragSteps {
+                    model.scroll(by: steps - dragSteps)
+                    dragSteps = steps
+                }
+            }
+            .onEnded { _ in dragSteps = 0 }
     }
 }
