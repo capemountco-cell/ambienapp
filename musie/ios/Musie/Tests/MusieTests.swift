@@ -346,6 +346,26 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.player.upNext?.id, "aaaaaaaaaaa")
     }
 
+    func testArtistSongListKeepsFillingIn() async throws {
+        let (model, api) = makeModel()
+        model.typingPause = .milliseconds(10)
+        model.fillPause = .milliseconds(40)
+        func song(_ id: String, _ title: String) -> Pick {
+            Pick(track: Track(videoId: id, title: title, channel: "Cardi B", thumbnailUrl: nil, durationSeconds: 200), scorecard: nil)
+        }
+        let first = [song("aaaaaaaaaaa", "Up"), song("bbbbbbbbbbb", "Money"), song("ccccccccccc", "Bodak Yellow")]
+        api.nextSongs = first
+        model.push(.search)
+        model.text = "Cardi B"
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(model.live?.picks.count, 3, "The server answers with the songs matched so far")
+        model.scroll(by: 2) // highlight "Money"
+        api.nextSongs = [song("ddddddddddd", "WAP")] + first + [song("eeeeeeeeeee", "I Like It")]
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(model.live?.picks.count, 5, "Asked again until the whole list is there")
+        XCTAssertEqual(model.rows(for: .search)[model.selection].title, "Money", "The highlight stays on the same song")
+    }
+
     func testSearchShowsTrendingThenLiveScoredSongs() async throws {
         let (model, api) = makeModel()
         model.typingPause = .milliseconds(10)

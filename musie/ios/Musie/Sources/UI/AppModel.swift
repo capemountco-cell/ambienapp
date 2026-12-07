@@ -123,6 +123,9 @@ final class AppModel: ObservableObject {
     private var identifyTask: Task<Void, Never>?
     let identifier: SongIdentifying
     private var liveTask: Task<Void, Never>?
+    /// Asks again while an artist's song list is still being put together on the server.
+    private var fillTask: Task<Void, Never>?
+    var fillPause: Duration = .seconds(5)
     private var trendingTask: Task<Void, Never>?
     /// How long typing must pause before Musie asks YouTube.
     var typingPause: Duration = .milliseconds(450)
@@ -688,6 +691,7 @@ final class AppModel: ObservableObject {
             let result = try await api.songs(query: query)
             live = result
             liveLoading = false
+            keepFilling(result)
             if result.picks.isEmpty {
                 toast = "No matching songs. Try other words."
             } else if AlbumMatch.isArtistSearch(query, picks: result.picks) {
@@ -699,6 +703,48 @@ final class AppModel: ObservableObject {
     }
 
     /// An artist's name, not a song: keep their songs on screen to choose from, first one highlighted.
+    /// The first time anyone looks up an artist, the server needs a minute to match all their songs
+    /// to videos, and answers straight away with the ones found so far. Ask again a few times so the
+    /// list fills in, keeping the highlighted song where it is.
+    private func keepFilling(_ result: SearchResponse) {
+        fillTask?.cancel()
+        guard result.picks.count < 40, AlbumMatch.isArtistSearch(result.query, picks: result.picks) else { return }
+        let query = result.query
+        let pause = fillPause
+        fillTask = Task { [weak self] in
+            var count = result.picks.count
+            var stalled = 0
+            for _ in 0..<10 {
+                try? await Task.sleep(for: pause)
+                guard !Task.isCancelled, let self, self.live?.query == query else { return }
+                guard let more = try? await self.api.songs(query: query), !Task.isCancelled, self.live?.query == query else { continue }
+                if more.picks.count > count {
+                    count = more.picks.count
+                    stalled = 0
+                    self.replaceLive(more)
+                } else {
+                    stalled += 1
+                    if stalled >= 2 { return }
+                }
+            }
+        }
+    }
+
+    private func replaceLive(_ result: SearchResponse) {
+        let onSearch = screen == .search
+        let before = onSearch ? rows(for: .search) : []
+        let selectedId = before.indices.contains(selection) ? before[selection].id : nil
+        live = result
+        if local.lastResults?.query == result.query {
+            local.lastResults = result
+            persist()
+        }
+        if onSearch, let selectedId, let i = rows(for: .search).firstIndex(where: { $0.id == selectedId }), let last = selections.indices.last {
+            selections[last] = i
+        }
+        clampSelection()
+    }
+
     func showArtistSongs(_ result: SearchResponse) {
         textFocused = false
         local.remember(search: result.query)
@@ -765,6 +811,7 @@ final class AppModel: ObservableObject {
                 self.live = result
                 self.liveLoading = false
                 self.clampSelection()
+                self.keepFilling(result)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.liveLoading = false
