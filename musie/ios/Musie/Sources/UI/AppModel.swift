@@ -98,6 +98,8 @@ struct Row: Identifiable {
     var removeAction: (() -> Void)? = nil
     /// A friend's photo (or initial) at the start of the row.
     var avatar: FriendSnapshot? = nil
+    /// An SF Symbol at the start of the row (the magnifier on Search, so it reads as a search bar).
+    var icon: String? = nil
     /// What tapping the row does. Kept last so a trailing closure in `Row(...) { }` always lands here.
     var action: (() -> Void)? = nil
 }
@@ -488,7 +490,7 @@ final class AppModel: ObservableObject {
         switch screen {
         case .main:
             var rows: [Row] = [
-                Row(id: "search", title: "Search", trailing: .chevron) { [weak self] in self?.push(.search) },
+                Row(id: "search", title: "Search", icon: "magnifyingglass") { [weak self] in self?.push(.search) },
             ]
             if player.current == nil, let last = local.lastResults {
                 rows.append(Row(id: "last", title: "Last Search", subtitle: last.query, trailing: .chevron) { [weak self] in self?.push(.results(last)) })

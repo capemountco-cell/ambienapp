@@ -529,6 +529,12 @@ struct RowView: View {
                     .overlay(Circle().strokeBorder(friend.live ? Color.green : Color.clear, lineWidth: 2))
                     .accessibilityHidden(true)
             }
+            if let icon = row.icon {
+                // Same magnifier as the Search screen's field, pressed or not, so the row reads as a search bar.
+                Image(systemName: icon)
+                    .foregroundStyle(selected ? .white : Theme.accentInk)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.title)
                     .font(.system(size: 17, weight: .semibold))
