@@ -636,6 +636,32 @@ export function popularFirst<T>(items: T[], key: (item: T) => string, views: (it
   );
 }
 
+const TAKE_LABEL = /[\(\[]([^\)\]]*\b(?:sped up|speed up|slowed|reverb|nightcore|remix|version|edit)\b[^\)\]]*)[\)\]]|\s+-\s+(sped up|slowed(?: \+ reverb)?|[^-]*remix|[^-]*version)\s*$/i;
+
+/**
+ * Another take of a song ("DOD (Sped Up)") posted by the same channel that posted the song's
+ * official release ("JT - DOD (Official Audio)" on JTWORLD). Apple often doesn't list these takes,
+ * yet they are the artist's own and sometimes the popular one. Shown as "DOD (Sped Up)" by the artist.
+ */
+export function channelTake(c: Candidate, official: { c: Candidate; o: OfficialScore }[]): OfficialScore | null {
+  const label = c.title.replace(/\s*\|.*$/, "").match(TAKE_LABEL);
+  if (!label || !isSongLength(c.durationSeconds)) return null;
+  const { song } = guessSongArtist(c.title, c.channel);
+  const tag = cleanText(label[1] ?? label[2], 40).replace(/\b\w/g, (x) => x.toUpperCase());
+  for (const x of official) {
+    if (!x.o.release || x.c.channel !== c.channel || x.c.videoId === c.videoId) continue;
+    const { song: releaseSong, artist } = x.o.release;
+    if (baseSongKey(song, artist) !== baseSongKey(releaseSong, artist)) continue;
+    return {
+      score: Math.max(MIN_OFFICIAL_SCORE, x.o.score - 5),
+      match: null,
+      release: { song: `${releaseSong.replace(TAKE_LABEL, "").trim()} (${tag})`, artist },
+      reasons: ["Another take on the artist's own channel"],
+    };
+  }
+  return null;
+}
+
 /** Apple's songs, one per song (the first album wins), in Apple's order. */
 export function uniqueSongs(catalog: CatalogSong[]): CatalogSong[] {
   const seen = new Set<string>();

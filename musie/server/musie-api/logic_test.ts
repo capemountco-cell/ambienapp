@@ -1,6 +1,7 @@
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import {
   baseSongKey,
+  channelTake,
   hasSeveralTakes,
   popularFirst,
   parseClock,
@@ -429,4 +430,24 @@ Deno.test("an official sped-up release isn't marked down", () => {
   const c = { videoId: "abcdefghijk", title: "DOD (Sped Up)", channel: "JT - Topic", description: "", thumbnailUrl: "", durationSeconds: 140, publishedAt: null };
   assert(!scoreSong("jt dod", c, 1).tags.includes("edit"));
   assert(scoreSong("jt dod", { ...c, channel: "speedy edits" }, 1).tags.includes("edit"));
+});
+
+Deno.test("a sped-up take on the artist's own channel is shown even when Apple doesn't list it", () => {
+  const v = (videoId: string, title: string, channel: string, durationSeconds: number, views: number): Candidate =>
+    ({ videoId, title, channel, description: "", thumbnailUrl: null, durationSeconds, publishedAt: null, views });
+  const apple: CatalogSong[] = [{ trackName: "DOD", artistName: "JT", collectionName: "City Cinderella", artworkUrl100: null, trackTimeMillis: 166957 }];
+  const audio = v("KbbJwOqBEWY", "JT - DOD (Official Audio)", "JTWORLD", 168, 1291900);
+  const sped = v("BqP3Mn8z6JU", "DOD (Sped Up)", "JTWORLD", 151, 55785);
+  const fan = v("27kkhWjNM3A", "dod - jt (slowed + reverb)", "XAVIASWRLD™", 160, 6797);
+  const o = officialScore(audio, apple);
+  assertEquals(o.release, { song: "DOD", artist: "JT" });
+  assertEquals(officialScore(sped, apple).release, null); // Apple has no sped-up DOD
+  const take = channelTake(sped, [{ c: audio, o }]);
+  assertEquals(take?.release, { song: "DOD (Sped Up)", artist: "JT" });
+  assert(take!.score >= MIN_OFFICIAL_SCORE);
+  assertEquals(channelTake(fan, [{ c: audio, o }]), null); // someone else's edit
+  assertEquals(channelTake(v("x2", "City Lights", "JTWORLD", 170, 10), [{ c: audio, o }]), null);
+  // Both takes, the most played first (YouTube: 1.29M plays vs 56K).
+  const order = popularFirst([{ c: sped, s: "DOD (Sped Up)" }, { c: audio, s: "DOD" }], (x) => baseSongKey(x.s, "JT"), (x) => x.c.views);
+  assertEquals(order.map((x) => x.s), ["DOD", "DOD (Sped Up)"]);
 });
