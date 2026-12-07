@@ -103,6 +103,8 @@ struct FriendSnapshot: Codable, Equatable, Hashable, Identifiable {
     let updatedAt: Double?
     /// Playing right now (the server checks it's recent).
     let live: Bool
+    /// Seconds since 1970 when their profile photo last changed, or nil for no photo.
+    var avatarAt: Double? = nil
 
     var displayName: String {
         let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -154,6 +156,111 @@ enum FriendsFeed {
         guard let friends = try? JSONDecoder().decode(Wrapper.self, from: result.0).friends else { return nil }
         FriendsStore.save(friends)
         return friends
+    }
+}
+
+// MARK: Profile photos
+
+/// Friends' profile photos (and your own) as small JPEGs in the App Group, so the app and the
+/// widgets draw them without the network. A friend's file is named after when their photo changed.
+enum AvatarCache {
+    static let mineFile = "avatar-me.jpg"
+    /// The side of the square photo the app uploads, in pixels.
+    static let side: CGFloat = 256
+    private static let memory = NSCache<NSString, UIImage>()
+
+    static func fileName(for friend: FriendSnapshot) -> String? {
+        friend.avatarAt.map { "avatar-\(friend.id)-\(Int($0)).jpg" }
+    }
+
+    /// The friend's photo if it's already on the phone.
+    static func image(for friend: FriendSnapshot) -> UIImage? {
+        guard let name = fileName(for: friend) else { return nil }
+        if let hit = memory.object(forKey: name as NSString) { return hit }
+        guard let file = MusieShared.fileURL(name), let image = UIImage(contentsOfFile: file.path) else { return nil }
+        memory.setObject(image, forKey: name as NSString)
+        return image
+    }
+
+    /// Downloads photos that are new or changed. True when any arrived.
+    @discardableResult
+    static func fetch(_ friends: [FriendSnapshot]) async -> Bool {
+        guard let token = MusieShared.deviceToken else { return false }
+        var got = false
+        for friend in friends {
+            guard let name = fileName(for: friend), let file = MusieShared.fileURL(name),
+                  !FileManager.default.fileExists(atPath: file.path) else { continue }
+            var request = URLRequest(url: MusieShared.friendsURL(for: MusieShared.baseURL)
+                .appendingPathComponent("friends").appendingPathComponent(friend.id).appendingPathComponent("avatar"))
+            request.setValue(token, forHTTPHeaderField: "X-Musie-Token")
+            request.timeoutInterval = 15
+            guard let result = try? await URLSession.shared.data(for: request),
+                  let http = result.1 as? HTTPURLResponse, http.statusCode == 200, UIImage(data: result.0) != nil else { continue }
+            removeOld(friendId: friend.id)
+            try? result.0.write(to: file)
+            got = true
+        }
+        return got
+    }
+
+    private static func removeOld(friendId: String) {
+        guard let dir = MusieShared.container,
+              let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
+        for name in files where name.hasPrefix("avatar-\(friendId)-") {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
+        }
+    }
+
+    /// Your own photo, as you chose it.
+    static var mine: UIImage? {
+        MusieShared.fileURL(mineFile).flatMap { UIImage(contentsOfFile: $0.path) }
+    }
+
+    static func saveMine(_ jpeg: Data?) {
+        guard let file = MusieShared.fileURL(mineFile) else { return }
+        if let jpeg { try? jpeg.write(to: file) } else { try? FileManager.default.removeItem(at: file) }
+    }
+
+    /// Any picture → the centre square, `side` pixels across, as a JPEG small enough to upload.
+    static func squareJPEG(_ image: UIImage) -> Data? {
+        let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        guard pixels.width > 0, pixels.height > 0 else { return nil }
+        let crop = min(pixels.width, pixels.height)
+        let scale = side / crop
+        let drawn = CGSize(width: pixels.width * scale, height: pixels.height * scale)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        let square = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
+            image.draw(in: CGRect(x: (side - drawn.width) / 2, y: (side - drawn.height) / 2, width: drawn.width, height: drawn.height))
+        }
+        for quality in [0.8, 0.6, 0.4] as [CGFloat] {
+            if let data = square.jpegData(compressionQuality: quality), data.count < 55_000 { return data }
+        }
+        return nil
+    }
+}
+
+/// A friend's round photo, or their initial on their two colours when they haven't chosen one.
+struct FriendPhoto: View {
+    let friend: FriendSnapshot
+    let photo: UIImage?
+    let size: CGFloat
+
+    var body: some View {
+        if let photo {
+            Image(uiImage: photo)
+                .resizable()
+                .scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+        } else {
+            Text(friend.initial)
+                .font(.system(size: size * 0.42, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .frame(width: size, height: size)
+                .background(Circle().fill(LinearGradient(colors: friend.avatarColors, startPoint: .topLeading, endPoint: .bottomTrailing)))
+        }
     }
 }
 

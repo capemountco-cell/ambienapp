@@ -38,6 +38,7 @@ targets:
           - CFBundleURLName: app.musie.player
             CFBundleURLSchemes: [musie]
         NSMicrophoneUsageDescription: Musie listens for a few seconds to recognise the song that's playing around you.
+        NSCameraUsageDescription: Take a photo for your Music Profile, so friends see it next to what you're playing.
         MusieAPIBaseURL: https://qxicmbqqyedtggaowvrr.supabase.co/functions/v1/musie-api
     settings:
       base:

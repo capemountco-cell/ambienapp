@@ -30,6 +30,8 @@ protocol MusieAPI: Sendable {
     // Friends: anonymous, by six-character code.
     func friendProfile() async throws -> FriendProfile
     func setFriendName(_ name: String) async throws -> FriendProfile
+    /// Your profile photo as a small JPEG; nil takes it away.
+    func setAvatar(_ jpeg: Data?) async throws -> FriendProfile
     func addFriend(code: String) async throws -> FriendSnapshot
     func friends() async throws -> [FriendSnapshot]
     func removeFriend(id: String) async throws
@@ -41,12 +43,15 @@ protocol MusieAPI: Sendable {
 struct FriendProfile: Codable, Equatable {
     let code: String
     let name: String?
+    /// When your photo last changed on the server, or nil for none.
+    var avatarAt: Double? = nil
 }
 
 /// Fakes and previews needn't know about friends.
 extension MusieAPI {
     func friendProfile() async throws -> FriendProfile { throw APIError(status: 0, message: "Friends aren't available.") }
     func setFriendName(_ name: String) async throws -> FriendProfile { throw APIError(status: 0, message: "Friends aren't available.") }
+    func setAvatar(_ jpeg: Data?) async throws -> FriendProfile { throw APIError(status: 0, message: "Friends aren't available.") }
     func addFriend(code: String) async throws -> FriendSnapshot { throw APIError(status: 0, message: "Friends aren't available.") }
     func friends() async throws -> [FriendSnapshot] { [] }
     func removeFriend(id: String) async throws {}
@@ -156,6 +161,10 @@ actor HTTPMusieAPI: MusieAPI {
 
     func setFriendName(_ name: String) async throws -> FriendProfile {
         try await send("POST", "/friends/me", body: ["name": name])
+    }
+
+    func setAvatar(_ jpeg: Data?) async throws -> FriendProfile {
+        try await send("POST", "/friends/me/avatar", body: ["avatar": jpeg.map { $0.base64EncodedString() as Any } ?? NSNull()])
     }
 
     func addFriend(code: String) async throws -> FriendSnapshot {

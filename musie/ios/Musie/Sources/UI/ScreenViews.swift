@@ -94,6 +94,12 @@ struct DeviceScreen: View {
                 FriendCodeCard(code: model.friendProfile?.code)
                 MenuList(model: model)
             }
+        case .profile, .profileCovers:
+            VStack(spacing: 0) {
+                ProfileCard(photo: model.myPhoto, name: model.friendProfile?.name, code: model.friendProfile?.code,
+                            song: model.player.current?.track)
+                MenuList(model: model)
+            }
         case .podcastEpisode:
             PodcastNowPlaying(model: model, podcast: model.podcast)
         case .podcasts:
@@ -436,6 +442,11 @@ struct RowView: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            if let friend = row.avatar {
+                FriendPhoto(friend: friend, photo: AvatarCache.image(for: friend), size: 34)
+                    .overlay(Circle().strokeBorder(friend.live ? Color.green : Color.clear, lineWidth: 2))
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.title)
                     .font(.system(size: 17, weight: .semibold))

@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import SwiftUI
+import UIKit
 
 /// Every place the click wheel can take you.
 enum Screen: Hashable {
@@ -20,6 +21,8 @@ enum Screen: Hashable {
     case myCode
     case addFriend
     case friendName
+    case profile
+    case profileCovers
     case podcasts
     case podcastTop
     case podcastSearch
@@ -45,6 +48,8 @@ enum Screen: Hashable {
         case .myCode: return "My Code"
         case .addFriend: return "Add a Friend"
         case .friendName: return "Your Name"
+        case .profile: return "Music Profile"
+        case .profileCovers: return "Wear a Cover"
         case .podcasts: return "Podcasts"
         case .podcastTop: return "Top Shows"
         case .podcastSearch: return "Search Podcasts"
@@ -85,6 +90,8 @@ struct Row: Identifiable {
     var removeTitle: String? = nil
     /// What that long-press item does, when it isn't the trailing icon's action (removing a friend).
     var removeAction: (() -> Void)? = nil
+    /// A friend's photo (or initial) at the start of the row.
+    var avatar: FriendSnapshot? = nil
     /// What tapping the row does. Kept last so a trailing closure in `Row(...) { }` always lands here.
     var action: (() -> Void)? = nil
 }
@@ -134,6 +141,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var friends: [FriendSnapshot] = FriendsStore.load()
     /// Your own code and name, once the server has given them.
     @Published private(set) var friendProfile: FriendProfile?
+    /// The photo friends see next to your songs, kept on the phone too.
+    @Published private(set) var myPhoto: UIImage? = AvatarCache.mine
+    private var photoPicker: PhotoPickerHandler?
 
     private var identifyTask: Task<Void, Never>?
     /// Podcasts from Apple: the top chart, search results, and each show's episodes.
@@ -603,8 +613,8 @@ final class AppModel: ObservableObject {
         case .myCode:
             return [
                 Row(id: "share", title: "Share Code", subtitle: "Send it in Messages or anywhere", trailing: .chevron) { [weak self] in self?.shareCode() },
-                Row(id: "name", title: "Your Name", subtitle: friendProfile?.name ?? "Friends see this with your songs", trailing: .chevron) { [weak self] in
-                    self?.push(.friendName)
+                Row(id: "profile", title: "Music Profile", subtitle: profileSubtitle, trailing: .chevron) { [weak self] in
+                    self?.openProfile()
                 },
             ]
 
@@ -618,7 +628,17 @@ final class AppModel: ObservableObject {
             return [
                 Row(id: "field", title: Screen.friendName.textPrompt!, isTextField: true),
                 Row(id: "why", title: "Shown to friends", subtitle: "Next to what you're listening to, in their widgets"),
+                Row(id: "photo", title: myPhoto == nil ? "Add a Photo" : "Change Photo", subtitle: "Friends see it next to your song", trailing: .chevron) { [weak self] in
+                    guard let self else { return }
+                    if self.stack.contains(.profile) { self.menu() } else { self.openProfile() }
+                },
             ]
+
+        case .profile:
+            return profileRows()
+
+        case .profileCovers:
+            return coverRows()
 
         case .settings:
             return [
@@ -1200,6 +1220,9 @@ final class AppModel: ObservableObject {
             Row(id: "mycode", title: "My Code", subtitle: friendProfile.map { FriendCode.display($0.code) } ?? "Getting your code…", trailing: .chevron) { [weak self] in
                 self?.openMyCode()
             },
+            Row(id: "profile", title: "Music Profile", subtitle: profileSubtitle, trailing: .chevron) { [weak self] in
+                self?.openProfile()
+            },
             Row(id: "add", title: "Add a Friend", subtitle: "Type their code or scan their QR", trailing: .chevron) { [weak self] in
                 self?.push(.addFriend)
             },
@@ -1215,6 +1238,7 @@ final class AppModel: ObservableObject {
                           trailing: friend.nowPlaying == nil ? .none : .chevron) { [weak self] in
                 self?.playFriend(friend)
             }
+            row.avatar = friend
             row.removeTitle = "Remove Friend"
             row.removeAction = { [weak self] in self?.removeFriend(friend) }
             return row
@@ -1252,7 +1276,8 @@ final class AppModel: ObservableObject {
 
     func refreshFriends() async {
         guard let fetched = try? await api.friends() else { return }
-        if fetched != friends {
+        let newPhotos = await AvatarCache.fetch(fetched)
+        if fetched != friends || newPhotos {
             friends = fetched
             FriendsStore.save(fetched)
             WidgetSync.reloadFriends()
@@ -1275,6 +1300,12 @@ final class AppModel: ObservableObject {
             FriendsStore.save(friends)
             WidgetSync.reloadFriends()
             toast = "\(friend.displayName) added"
+            Task { [weak self] in
+                if await AvatarCache.fetch([friend]) {
+                    self?.objectWillChange.send()
+                    WidgetSync.reloadFriends()
+                }
+            }
             text = ""
             if screen == .addFriend { menu() }
             if screen != .friends { push(.friends) }
@@ -1288,6 +1319,130 @@ final class AppModel: ObservableObject {
             friendProfile = try await api.setFriendName(String(trimmed.prefix(24)))
             toast = "Friends will see \(trimmed)"
             if screen == .friendName { menu() }
+        }
+    }
+
+    // MARK: Music Profile
+
+    private var profileSubtitle: String {
+        if myPhoto == nil { return "Add a photo friends see with your songs" }
+        return friendProfile?.name.map { "Photo · \($0)" } ?? "Photo and name friends see"
+    }
+
+    func openProfile() {
+        push(.profile)
+        guard friendProfile == nil else { return }
+        Task { friendProfile = try? await api.friendProfile() }
+    }
+
+    /// Covers from Liked Songs, one per album art.
+    var coverChoices: [Track] {
+        var seen = Set<String>()
+        return (likedList.isEmpty ? likes : likedList).map(\.track).filter { track in
+            guard let url = track.thumbnailUrl, !url.isEmpty else { return false }
+            return seen.insert(url).inserted
+        }.prefix(40).map { $0 }
+    }
+
+    private func profileRows() -> [Row] {
+        var rows: [Row] = [
+            Row(id: "choose", title: "Choose Photo", subtitle: "From your photo library", trailing: .chevron) { [weak self] in
+                self?.pickPhoto(camera: false)
+            },
+        ]
+        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            rows.append(Row(id: "take", title: "Take Photo", subtitle: "Use the camera", trailing: .chevron) { [weak self] in
+                self?.pickPhoto(camera: true)
+            })
+        }
+        rows.append(Row(id: "cover", title: "Wear a Cover", subtitle: "A cover from your Liked Songs", trailing: .chevron) { [weak self] in
+            self?.openCovers()
+        })
+        rows.append(Row(id: "name", title: "Your Name", subtitle: friendProfile?.name ?? "Friends see this with your songs", trailing: .chevron) { [weak self] in
+            self?.push(.friendName)
+        })
+        if myPhoto != nil {
+            rows.append(Row(id: "remove", title: "Remove Photo", subtitle: "Friends see your initial instead") { [weak self] in
+                self?.setPhoto(nil)
+            })
+        }
+        return rows
+    }
+
+    private func coverRows() -> [Row] {
+        let covers = coverChoices
+        guard !covers.isEmpty else {
+            return [Row(id: "none", title: "No covers yet", subtitle: "Like a song and its cover shows up here")]
+        }
+        return covers.map { track in
+            Row(id: "cover-\(track.videoId)", title: track.title, subtitle: track.channel, trailing: .chevron) { [weak self] in
+                self?.wearCover(track)
+            }
+        }
+    }
+
+    private func openCovers() {
+        if likedList.isEmpty { likedList = likes }
+        push(.profileCovers)
+        Task {
+            if let fetched = try? await api.likes() {
+                likes = fetched
+                likedList = fetched
+            }
+        }
+    }
+
+    private func pickPhoto(camera: Bool) {
+        let picker = UIImagePickerController()
+        picker.sourceType = camera ? .camera : .photoLibrary
+        if camera { picker.cameraDevice = .front }
+        picker.allowsEditing = true
+        let handler = PhotoPickerHandler { [weak self] image in
+            self?.photoPicker = nil
+            if let image { self?.setPhoto(image) }
+        }
+        photoPicker = handler
+        picker.delegate = handler
+        let root = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
+        var top = root
+        while let presented = top?.presentedViewController { top = presented }
+        top?.present(picker, animated: true)
+    }
+
+    private func wearCover(_ track: Track) {
+        guard let url = track.thumbnailUrl.flatMap(URL.init(string:)) else { return }
+        busy = "Getting the cover…"
+        Task {
+            let data = await ArtworkCache.download(url, maxPixels: 600)
+            busy = nil
+            guard let data, let image = UIImage(data: data) else {
+                toast = "Couldn't get that cover"
+                return
+            }
+            setPhoto(image)
+        }
+    }
+
+    /// Saves the photo on the phone and sends it to the server, so friends see it; nil removes it.
+    func setPhoto(_ image: UIImage?) {
+        let jpeg = image.flatMap(AvatarCache.squareJPEG)
+        if image != nil, jpeg == nil {
+            toast = "That photo couldn't be used"
+            return
+        }
+        let previous = myPhoto
+        myPhoto = jpeg.flatMap(UIImage.init(data:))
+        AvatarCache.saveMine(jpeg)
+        perform(jpeg == nil ? "Removing photo…" : "Saving photo…") { [self] in
+            do {
+                friendProfile = try await api.setAvatar(jpeg)
+                toast = jpeg == nil ? "Photo removed" : "Friends will see your photo"
+                if screen == .profileCovers { menu() }
+            } catch {
+                myPhoto = previous
+                AvatarCache.saveMine(previous.flatMap(AvatarCache.squareJPEG))
+                throw error
+            }
         }
     }
 
@@ -1395,5 +1550,23 @@ final class AppModel: ObservableObject {
 
     private func persist() {
         store.save(local)
+    }
+}
+
+/// Hands the chosen (and squared-up) photo back from the system picker.
+@MainActor
+final class PhotoPickerHandler: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+    private let done: @MainActor (UIImage?) -> Void
+    init(done: @escaping @MainActor (UIImage?) -> Void) { self.done = done }
+
+    func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+        let image = (info[.editedImage] ?? info[.originalImage]) as? UIImage
+        picker.dismiss(animated: true)
+        done(image)
+    }
+
+    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+        picker.dismiss(animated: true)
+        done(nil)
     }
 }

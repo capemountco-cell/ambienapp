@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import Musie
 
 // MARK: Fixtures
@@ -17,6 +18,11 @@ final class FakeAPI: MusieAPI, @unchecked Sendable {
     var songCalls: [String] = []
     var nextSongs: [Pick] = []
     var trendingPicks: [Pick] = []
+    var avatarUploads: [Data?] = []
+    func setAvatar(_ jpeg: Data?) async throws -> FriendProfile {
+        avatarUploads.append(jpeg)
+        return FriendProfile(code: "K7Q4F2", name: "Nick", avatarAt: jpeg == nil ? nil : 1_800_000_000)
+    }
 
     func search(query: String, exclude: [String], round: Int) async throws -> SearchResponse {
         searchCalls.append((query, exclude, round))
@@ -1061,5 +1067,77 @@ final class PodcastTests: XCTestCase {
         XCTAssertEqual(episodes.map(\.id), [5])
         XCTAssertEqual(episodes.first?.duration, 1500)
         XCTAssertNotNil(episodes.first?.releaseDate)
+    }
+}
+
+@MainActor
+final class ProfileTests: XCTestCase {
+    func makeModel() -> (AppModel, FakeAPI) {
+        let api = FakeAPI()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("musie-prof-\(UUID().uuidString).json")
+        let settings = Settings(defaults: UserDefaults(suiteName: "musie-prof-\(UUID().uuidString)")!)
+        Haptics.enabled = false
+        return (AppModel(api: api, settings: settings, store: LocalStore(url: url)), api)
+    }
+
+    func eventually(_ condition: @escaping () -> Bool) async {
+        var tries = 0
+        while tries < 100, !condition() {
+            tries += 1
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    func picture(_ size: CGSize) -> UIImage {
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            UIColor.orange.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+        }
+    }
+
+    func testAnyPhotoBecomesASmallSquare() throws {
+        let data = try XCTUnwrap(AvatarCache.squareJPEG(picture(CGSize(width: 1200, height: 800))))
+        let image = try XCTUnwrap(UIImage(data: data))
+        XCTAssertEqual(image.size.width * image.scale, AvatarCache.side)
+        XCTAssertEqual(image.size.height * image.scale, AvatarCache.side)
+        XCTAssertLessThan(data.count, 60_000)
+    }
+
+    func testChoosingAPhotoSendsItToFriends() async {
+        let (model, api) = makeModel()
+        model.setPhoto(picture(CGSize(width: 600, height: 900)))
+        XCTAssertNotNil(model.myPhoto)
+        await eventually { model.friendProfile?.avatarAt != nil && model.busy == nil }
+        XCTAssertEqual(api.avatarUploads.count, 1)
+        XCTAssertNotNil(api.avatarUploads.first ?? nil)
+        XCTAssertEqual(model.friendProfile?.avatarAt, 1_800_000_000)
+
+        model.setPhoto(nil)
+        await eventually { api.avatarUploads.count == 2 && model.busy == nil }
+        XCTAssertNil(model.myPhoto)
+        XCTAssertNil(api.avatarUploads.last ?? Data())
+    }
+
+    func testFriendsMenuOffersMusicProfile() {
+        let (model, _) = makeModel()
+        model.openFriends()
+        XCTAssertEqual(model.rows(for: .friends).map(\.id).prefix(3), ["mycode", "profile", "add"])
+        let ids = model.rows(for: .profile).map(\.id)
+        XCTAssertEqual(ids.first, "choose")
+        XCTAssertTrue(ids.contains("cover"))
+        XCTAssertTrue(ids.contains("name"))
+        XCTAssertFalse(ids.contains("remove"))
+        XCTAssertEqual(model.rows(for: .profileCovers).map(\.id), ["none"])
+    }
+
+    func testFriendRowsCarryTheirPhoto() throws {
+        let json = #"{"id":"a","name":"Maya","nowPlaying":null,"updatedAt":null,"live":false,"avatarAt":1800000000}"#
+        let friend = try JSONDecoder().decode(FriendSnapshot.self, from: Data(json.utf8))
+        XCTAssertEqual(friend.avatarAt, 1_800_000_000)
+        XCTAssertEqual(AvatarCache.fileName(for: friend), "avatar-a-1800000000.jpg")
+        let old = try JSONDecoder().decode(FriendSnapshot.self, from: Data(#"{"id":"b","name":null,"nowPlaying":null,"updatedAt":null,"live":false}"#.utf8))
+        XCTAssertNil(AvatarCache.fileName(for: old))
     }
 }
