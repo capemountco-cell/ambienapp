@@ -448,9 +448,9 @@ final class AppModel: ObservableObject {
             rows += [
                 Row(id: "mixes", title: "Playlists", trailing: .chevron) { [weak self] in self?.openPlaylists() },
                 Row(id: "liked", title: "Liked Songs", trailing: .chevron) { [weak self] in self?.openLiked() },
-                Row(id: "identify", title: "Identify Song", subtitle: "Shazam what's playing around you", trailing: .chevron) { [weak self] in self?.openIdentify() },
-                Row(id: "podcasts", title: "Podcasts", subtitle: podcastsSubtitle, trailing: .chevron) { [weak self] in self?.openPodcasts() },
                 Row(id: "history", title: "History", trailing: .chevron) { [weak self] in self?.openHistory() },
+                Row(id: "podcasts", title: "Podcasts", subtitle: podcastsSubtitle, trailing: .chevron) { [weak self] in self?.openPodcasts() },
+                Row(id: "identify", title: "Identify Song", subtitle: "Shazam what's playing around you", trailing: .chevron) { [weak self] in self?.openIdentify() },
                 Row(id: "friends", title: "Friends", subtitle: friendsSubtitle, trailing: .chevron) { [weak self] in self?.openFriends() },
                 Row(id: "settings", title: "Settings", trailing: .chevron) { [weak self] in self?.openSettings() },
             ]

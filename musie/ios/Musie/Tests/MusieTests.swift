@@ -833,7 +833,7 @@ final class IdentifySongTests: XCTestCase {
     func testMainMenuOffersIdentifySong() {
         let (model, _, _) = makeModel()
         let ids = model.rows(for: .main).map(\.id)
-        XCTAssertEqual(ids.firstIndex(of: "identify"), ids.firstIndex(of: "liked").map { $0 + 1 })
+        XCTAssertEqual(ids.firstIndex(of: "identify"), ids.firstIndex(of: "podcasts").map { $0 + 1 })
     }
 
     func testMatchShowsSongRemembersItAndPlaysIt() async {
@@ -1002,11 +1002,11 @@ final class PodcastTests: XCTestCase {
         for _ in 0..<100 where !condition() { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
-    func testPodcastsSitsJustBeforeHistory() {
+    func testMenuOrderLikedHistoryPodcasts() {
         let (model, _, _) = makeModel()
         let ids = model.rows(for: .main).map(\.id)
-        let p = try! XCTUnwrap(ids.firstIndex(of: "podcasts"))
-        XCTAssertEqual(ids[p + 1], "history")
+        let liked = try! XCTUnwrap(ids.firstIndex(of: "liked"))
+        XCTAssertEqual(Array(ids[liked...].prefix(3)), ["liked", "history", "podcasts"])
     }
 
     func testTopShowsThenAShowsEpisodesAndFollow() async {
