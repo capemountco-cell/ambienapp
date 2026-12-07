@@ -21,6 +21,8 @@ import {
   pickFromLikes,
   PICKS_SCHEMA,
   LIKES_PROMPT,
+  TYPED_MOOD_PROMPT,
+  leadArtistKey,
   likedKeys,
   isLiked,
   MOOD_LIKES_PROMPT,
@@ -940,54 +942,54 @@ async function likedTracks(deviceId: string): Promise<LikedTrack[]> {
 }
 
 /**
- * "Auto Playlist from My Likes": NEW songs picked from the listener's taste, never one they liked,
- * one per artist. The AI names them, Apple's catalog confirms each, and each is matched to its
- * official video (cached for everyone).
+ * A playlist of NEW songs the AI curates (never one the listener liked, one per artist): Apple's
+ * catalog confirms each, and each is matched to its official video under its clean name.
  */
-async function playlistFromLikes(deviceId: string) {
-  const likes = await likedTracks(deviceId);
-  if (likes.length === 0) throw new HttpError(400, "Like a few songs first.");
+async function curatedPlaylist(deviceId: string, likes: LikedTrack[], prompt: string, input: Record<string, unknown>, mood: string, prefix: string) {
   if (!aiLimiter.allow(deviceId)) throw new HttpError(429, "That's a lot of mixing. Try again in a bit.");
   const keys = likedKeys(likes);
   const likedIds = new Set(likes.map((l) => l.videoId));
-  const raw = await openai(LIKES_PROMPT, { liked: likes.slice(0, 150).map((l) => ({ title: l.title, artist: l.artist })) }, INSPIRED_SCHEMA);
+  const raw = await openai(prompt, { ...input, liked: likes.slice(0, 150).map((l) => ({ title: l.title, artist: l.artist })) }, INSPIRED_SCHEMA);
   const list = sanitizeInspired(raw, { title: "", artist: "" }, 1, 30);
   list.songs = list.songs.filter((s) => !isLiked(s, keys));
   const checked = await verifyPlaylist(list);
   // Apple's names can show a liked song the AI spelled differently: drop those too.
-  const songs = checked.songs.filter((s) => !isLiked(s, keys)).slice(0, 22);
+  // Original studio versions only: no remixes, radio mixes, live takes or edits.
+  const VERSIONED = /[\(\[-][^\)\]]*\b(remix|mix|live|edit|version|sped up|slowed|acoustic|remaster(ed)?)\b/i;
+  const songs = checked.songs.filter((s) => !isLiked(s, keys) && !VERSIONED.test(s.title)).slice(0, 22);
   const found = await mapLimited(songs, 6, (s) => resolveSong(s).catch(() => null));
   const seen = new Set<string>();
   const artists = new Set<string>();
   const picks: Candidate[] = [];
   found.forEach((c, i) => {
     if (!c || likedIds.has(c.videoId) || seen.has(c.videoId) || isLiked({ title: c.title, artist: c.channel }, keys)) return;
-    const artist = plainKey(songs[i].artist);
+    const artist = leadArtistKey(songs[i].artist) || plainKey(songs[i].artist);
     if (artists.has(artist)) return;
     seen.add(c.videoId);
     artists.add(artist);
     picks.push({ ...c, thumbnailUrl: songs[i].artworkUrl ?? c.thumbnailUrl });
   });
-  if (picks.length === 0) throw new HttpError(502, "Couldn't build a mix right now. Try again.");
+  if (picks.length === 0) throw new HttpError(502, "Couldn't build that playlist right now. Try again.");
   const top = picks.slice(0, 20);
   await saveTracks(top);
-  const name = `Your Mix: ${checked.name || "New Finds"}`.slice(0, 48);
-  const id = await createPlaylist(deviceId, name, "From your likes", checked.brief, true, top.map((c) => ({ videoId: c.videoId, scorecardId: null })));
+  const name = `${prefix}${checked.name || "New Finds"}`.slice(0, 48);
+  const id = await createPlaylist(deviceId, name, mood, checked.brief, true, top.map((c) => ({ videoId: c.videoId, scorecardId: null })));
   return await playlistDetail(deviceId, id);
 }
 
+/** "Auto Playlist from My Likes": new songs in the listener's taste, never one they liked. */
+async function playlistFromLikes(deviceId: string) {
+  const likes = await likedTracks(deviceId);
+  if (likes.length === 0) throw new HttpError(400, "Like a few songs first.");
+  return await curatedPlaylist(deviceId, likes, LIKES_PROMPT, {}, "From your likes", "Your Mix: ");
+}
+
+/** "New Playlist from a Mood": songs that fit what was typed, one per artist, none the listener liked. */
 async function generatePlaylist(deviceId: string, requested: string) {
   const mood = cleanText(requested, 200);
   if (!mood) return await playlistFromLikes(deviceId);
-  const fromLikes = false;
-  const { plan, picks } = await moodSearch(deviceId, mood, [], 0);
-  const good = picks.filter((p) => p.scorecard.score >= 55).slice(0, 15);
-  const chosen = good.length >= 5 ? good : picks.slice(0, 10);
-  if (chosen.length === 0) throw new HttpError(404, "Couldn't find songs for that mood. Try different words.");
-  const name = fromLikes ? `Your Mix: ${plan.playlistName}`.slice(0, 48) : plan.playlistName;
-  const id = await createPlaylist(deviceId, name, fromLikes ? "From your likes" : mood, plan.interpretation, true,
-    chosen.map((p) => ({ videoId: p.track.videoId, scorecardId: p.scorecard.id })));
-  return await playlistDetail(deviceId, id);
+  const likes = await likedTracks(deviceId);
+  return await curatedPlaylist(deviceId, likes, TYPED_MOOD_PROMPT, { mood }, mood, "");
 }
 
 // ---------- Router ----------

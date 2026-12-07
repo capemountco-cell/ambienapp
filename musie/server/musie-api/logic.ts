@@ -1042,6 +1042,17 @@ Then pick 30 songs:
 - Order them so the playlist flows, the closest fits first.
 Also give the playlist a short, evocative name (2-4 words, no quotes).`;
 
+export const TYPED_MOOD_PROMPT = `You are a music curator. A listener typed a mood, scene or vibe. Build them a playlist that fits it perfectly and helps them discover music.
+
+First write the brief: one sentence on the sound you are going for (genres, era, tempo, energy).
+Then pick 30 songs:
+- Exactly one song per artist: 30 different artists. Never two songs by the same artist, including features.
+- Real, released studio songs with their official title and main credited artist as streaming services list them. Never invent a song.
+- Every song must fit the mood. Mix big, well-known fits with lesser-known gems so the listener finds something new.
+- Never a song from the liked list you are given (the listener already knows those).
+- Order them so the playlist flows, the strongest fits first.
+Also give the playlist a short, evocative name (2-4 words, no quotes).`;
+
 /** Songs the listener liked, by song and lead artist, to keep them out of a "new songs" playlist. */
 export function likedKeys(likes: { title: string; artist: string }[]): Set<string> {
   return new Set(likes.map((l) => `${leadArtistKey(l.artist) || plainKey(l.artist)}|${plainWords(l.title.replace(TAKE_TAG, "")).join(" ")}`));
