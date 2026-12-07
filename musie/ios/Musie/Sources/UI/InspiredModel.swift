@@ -49,7 +49,11 @@ final class InspiredModel: ObservableObject {
             }
             .store(in: &bag)
         // When the queue runs out, carry on with the AI playlist.
-        player.onQueueEnd = { [weak self] in self?.continueFromList() ?? false }
+        // (Not after a playlist the listener chose: it simply ends.)
+        player.onQueueEnd = { [weak self, weak player] in
+            guard player?.queue.playlist == nil else { return false }
+            return self?.continueFromList() ?? false
+        }
     }
 
     /// The playlist song that follows what's playing: the next one in the list when a song from it is

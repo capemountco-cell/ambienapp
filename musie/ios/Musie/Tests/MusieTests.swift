@@ -1210,4 +1210,21 @@ final class ProfileTests: XCTestCase {
         let old = try JSONDecoder().decode(FriendSnapshot.self, from: Data(#"{"id":"b","name":null,"nowPlaying":null,"updatedAt":null,"live":false}"#.utf8))
         XCTAssertNil(AvatarCache.fileName(for: old))
     }
+
+    func testPlaylistUpNextIsOnlyThePlaylistInListOrder() {
+        let picks = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"].map { Pick(track: Track(videoId: $0, title: $0, channel: "x", thumbnailUrl: nil, durationSeconds: nil), scorecard: nil) }
+        var q = PlayQueue()
+        q.load(picks, startAt: 0, mode: .sequential, query: nil, playlist: "Your Mix")
+        XCTAssertEqual(q.playlist, "Your Mix")
+        XCTAssertEqual(q.playlistAhead.map(\.id), ["bbbbbbbbbbb", "ccccccccccc"])
+        XCTAssertEqual(q.upNext(threshold: 0)?.id, "bbbbbbbbbbb")
+        q.start(at: 2)
+        XCTAssertTrue(q.playlistAhead.isEmpty)
+        XCTAssertEqual(q.nextDecision(threshold: 0), .end)
+        var plain = PlayQueue()
+        plain.load(picks, startAt: 0, mode: .sequential, query: nil)
+        XCTAssertNil(plain.playlist)
+        XCTAssertTrue(plain.playlistAhead.isEmpty)
+    }
+
 }

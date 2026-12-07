@@ -600,12 +600,12 @@ final class AppModel: ObservableObject {
             var rows: [Row] = []
             if !p.items.isEmpty {
                 rows.append(Row(id: "play", title: "Play All", subtitle: p.description.isEmpty ? nil : p.description, trailing: .chevron) { [weak self] in
-                    self?.play(p.items, at: 0, mode: .sequential, query: nil)
+                    self?.play(p.items, at: 0, mode: .sequential, query: nil, playlist: p.name)
                 })
             }
             rows += p.items.enumerated().map { i, item in
                 Row(id: item.id, title: item.track.title, subtitle: item.track.channel, trailing: .chevron) { [weak self] in
-                    self?.play(p.items, at: i, mode: .sequential, query: nil)
+                    self?.play(p.items, at: i, mode: .sequential, query: nil, playlist: p.name)
                 }
             }
             let confirming = pendingDelete == p.id
@@ -621,7 +621,7 @@ final class AppModel: ObservableObject {
             return picks.enumerated().map { i, p in
                 let isLiked = liked.contains(p.id)
                 var row = Row(id: p.id, title: p.track.title, subtitle: p.track.channel, trailing: isLiked ? .heart : .heartOutline) { [weak self] in
-                    self?.play(picks, at: i, mode: .sequential, query: nil)
+                    self?.play(picks, at: i, mode: .sequential, query: nil, playlist: "Liked Songs")
                 }
                 row.trailingAction = { [weak self] in self?.toggleLike(p) }
                 row.removeTitle = isLiked ? "Remove from Liked Songs" : nil
@@ -819,8 +819,15 @@ final class AppModel: ObservableObject {
 
     // MARK: Actions
 
-    func play(_ picks: [Pick], at index: Int, mode: QueueMode, query: String?) {
-        player.play(picks, startAt: index, mode: mode, query: query)
+    /// Plays a song from the playlist that's playing; the songs below it in the playlist follow.
+    func playAhead(_ pick: Pick) {
+        let q = player.queue
+        guard let i = q.allIds.firstIndex(of: pick.id) else { return }
+        player.play(q.picks, startAt: i, mode: q.mode, query: q.query, playlist: q.playlist)
+    }
+
+    func play(_ picks: [Pick], at index: Int, mode: QueueMode, query: String?, playlist: String? = nil) {
+        player.play(picks, startAt: index, mode: mode, query: query, playlist: playlist)
         if screen != .nowPlaying { push(.nowPlaying) }
     }
 

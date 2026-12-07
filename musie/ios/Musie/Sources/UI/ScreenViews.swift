@@ -707,7 +707,15 @@ struct NowPlayingDetail: View {
                         .frame(maxWidth: .infinity)
                     }
                     ProgressBar(current: player.currentTime, duration: player.duration, fill: LinearGradient(colors: [palette.accent, palette.glow1], startPoint: .leading, endPoint: .trailing))
-                    if let next = player.upNext {
+                    if let name = player.queue.playlist {
+                        // Playing a playlist: only its songs come next, in its order.
+                        if let next = player.queue.playlistAhead.first {
+                            UpNextLine(title: next.track.title)
+                        } else {
+                            Text("Last song in \(name)").font(.system(size: 12)).foregroundStyle(palette.subtext)
+                                .frame(maxWidth: .infinity)
+                        }
+                    } else if let next = player.upNext {
                         UpNextLine(title: next.track.title)
                     } else if player.isRefilling {
                         Text("Finding the next pick…").font(.system(size: 12)).foregroundStyle(palette.subtext)
@@ -717,8 +725,15 @@ struct NowPlayingDetail: View {
                         InspiredUpNext(inspired: model.inspired)
                     }
                     ScrubHint()
-                    InspiredSection(inspired: model.inspired, accent: palette.accent)
+                    if let name = player.queue.playlist {
+                        PlaylistAheadSection(name: name, songs: player.queue.playlistAhead, accent: palette.accent) { pick in
+                            model.playAhead(pick)
+                        }
                         .padding(.top, 6)
+                    } else {
+                        InspiredSection(inspired: model.inspired, accent: palette.accent)
+                            .padding(.top, 6)
+                    }
                 }
                 .padding(12)
             }
@@ -879,6 +894,53 @@ struct SkeletonRows: View {
             withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: false)) { phase = 1.2 }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Playing a playlist: the songs still to come, in the playlist's order. The first is "next".
+struct PlaylistAheadSection: View {
+    @Environment(\.ink) private var ink
+    let name: String
+    let songs: [Pick]
+    var accent: Color = Theme.selectionBottom
+    let play: (Pick) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Up next in \(name)")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(accent)
+                .lineLimit(1)
+            ForEach(Array(songs.enumerated()), id: \.element.id) { i, pick in
+                Button { play(pick) } label: {
+                    HStack(spacing: 10) {
+                        AlbumCover(url: pick.track.thumbnailUrl.flatMap(URL.init(string:)), size: 40, corner: 5)
+                            .frame(width: 40, height: 40)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(pick.track.title)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(ink.text)
+                                .lineLimit(1)
+                            Text(AlbumMatch.cleanArtist(pick.track.channel))
+                                .font(.system(size: 11))
+                                .foregroundStyle(ink.subtext)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        if i == 0 {
+                            Text("NEXT")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(accent)
+                        }
+                    }
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(pick.track.title) by \(AlbumMatch.cleanArtist(pick.track.channel))\(i == 0 ? ", next" : "")")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
