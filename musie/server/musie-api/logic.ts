@@ -326,6 +326,24 @@ export function scoreSong(query: string, c: Candidate, rank: number): SongScore 
 /** The lowest scorecard score a song search will ever show. */
 export const MIN_SONG_SCORE = 50;
 
+/** The lowest scorecard score for the fallback, when nothing could be confirmed as an official release. */
+export const FALLBACK_SONG_SCORE = 35;
+
+/**
+ * When no video could be confirmed as an official release (Apple's catalog didn't answer, say), the
+ * best-matching videos YouTube found anyway, best first, so a song search never comes back empty.
+ * Reactions, covers, lessons, loops and the like score too low to make it.
+ */
+export function fallbackSongs(query: string, candidates: Candidate[], max = 5): { c: Candidate; score: number; reasons: string[] }[] {
+  return candidates
+    .map((c, rank) => ({ c, s: scoreSong(query, c, rank), rank }))
+    .filter((x) => x.s.score >= FALLBACK_SONG_SCORE && isSongLength(x.c.durationSeconds) &&
+      !x.s.tags.some((t) => ["reaction", "tutorial", "talk", "karaoke", "loop"].includes(t)))
+    .sort((a, b) => b.s.score - a.s.score || (b.c.views ?? 0) - (a.c.views ?? 0) || a.rank - b.rank)
+    .slice(0, max)
+    .map((x) => ({ c: x.c, score: x.s.score, reasons: ["Best match on YouTube", ...x.s.reasons.slice(0, 2)] }));
+}
+
 // ---------- Official music: matching YouTube videos to Apple's catalog ----------
 
 /** One song from Apple's iTunes Search API. */
@@ -406,7 +424,11 @@ function youtubeRelease(c: Candidate): { release: Release; reasons: string[] } |
   if (!song || !artist) return null;
   const topic = / - topic$/i.test(c.channel);
   const vevo = /vevo$/i.test(c.channel);
-  const ownChannel = overlap(artist, c.channel) >= 0.5 || overlap(c.channel.replace(/\s+official$/i, ""), artist) >= 0.5;
+  // "OFFSETYRN", "JTWORLD": the artist's name with a tag run into it is still their channel.
+  const glued = (t: string) => plainKey(t).replace(/ /g, "");
+  const artistGlued = glued(artist);
+  const ownChannel = overlap(artist, c.channel) >= 0.5 || overlap(c.channel.replace(/\s+official$/i, ""), artist) >= 0.5 ||
+    (artistGlued.length >= 3 && glued(c.channel).startsWith(artistGlued));
   // The artist's own channel name is cased as the artist writes it ("Bad Bunny", not "BAD BUNNY").
   const channelName = c.channel.replace(/\s*-\s*topic$/i, "").replace(/\s+official$/i, "").trim();
   if (topic) return { release: { song, artist: channelName }, reasons: ["Official artist channel (Topic)"] };

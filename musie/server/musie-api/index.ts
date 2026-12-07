@@ -56,6 +56,7 @@ import {
   HttpError,
   mergeCandidates,
   MIN_SONG_SCORE,
+  fallbackSongs,
   moodFromLikes,
   parseIsoDuration,
   PLAN_PROMPT,
@@ -313,11 +314,20 @@ async function itunes(term: string, limit: number, country = "US", titlesOnly = 
   url.searchParams.set("country", country);
   if (titlesOnly) url.searchParams.set("attribute", "songTerm");
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(8_000) });
-    if (!res.ok) {
-      console.error("itunes error", res.status);
-      return [];
+    // Apple's search sometimes refuses or stalls for a moment: one more try before giving up.
+    let res: Response | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        res = await fetch(url, { signal: AbortSignal.timeout(attempt === 0 ? 6_000 : 8_000) });
+        if (res.ok) break;
+        console.error("itunes error", res.status);
+      } catch (e) {
+        console.error("itunes attempt failed", String(e));
+        res = null;
+      }
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
     }
+    if (!res?.ok) return [];
     const songs = catalogSongs(await res.json());
     await sql`insert into musie.search_cache (cache_key, payload) values (${key}, ${sql.json(songs)})
               on conflict (cache_key) do update set payload = excluded.payload, created_at = now()`;
@@ -452,6 +462,20 @@ async function songSearch(typed: string, token: string): Promise<Pick[]> {
     (k) => baseSongKey(k.o.release!.song, k.o.release!.artist),
     (k) => k.c.views,
   ).slice(0, 12);
+
+  // Nothing confirmed as an official release (Apple didn't answer, say): never come back empty,
+  // show the best matches YouTube found, named from their titles.
+  if (kept.length === 0) {
+    const fallback = fallbackSongs(query, candidates).map(({ c, score, reasons }) => {
+      const { song, artist } = guessSongArtist(c.title, c.channel);
+      return { c: { ...c, title: cleanText(song || c.title, 140), channel: cleanText(artist || c.channel, 80) }, score, reasons };
+    });
+    await saveTracks(fallback.map((f) => f.c));
+    return fallback.map(({ c, score, reasons }) => ({
+      track: { videoId: c.videoId, title: c.title, channel: c.channel, thumbnailUrl: c.thumbnailUrl, durationSeconds: c.durationSeconds },
+      scorecard: { id: `rel:${c.videoId}`, videoId: c.videoId, query: typed, score, reasons, tags: [], createdAt: now },
+    }));
+  }
 
   const releases = kept.map((k) => ({ c: asRelease(k.c, k.o), o: k.o }));
   await saveTracks(releases.map((r) => r.c));
