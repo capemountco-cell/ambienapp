@@ -37,7 +37,14 @@ struct DeviceScreen: View {
                     .accessibilityHidden(true)
             }
         }
-        .background(Theme.screen)
+        // The light base sits a point inside the curve: where it met the edge it showed through the
+        // corner's soft edge pixels as a white hairline under dark screens.
+        .background(
+            RoundedRectangle(cornerRadius: Theme.screenCorner - 1, style: .continuous)
+                .fill(Theme.screen)
+                .padding(1)
+        )
+        .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: Theme.screenCorner, style: .continuous))
         .padding(7)
         .background(
