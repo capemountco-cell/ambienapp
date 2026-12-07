@@ -605,3 +605,35 @@ final class InspiredTests: XCTestCase {
         XCTAssertEqual(model.inspired.playingIndex, 1)
     }
 }
+
+// MARK: Album colours
+
+final class AlbumPaletteTests: XCTestCase {
+    func testBlueCoverGivesBlueGlow() {
+        // Mostly sky blue with a little warm skin tone, like a portrait against the sky.
+        let pixels = Array(repeating: (0.15, 0.35, 0.85), count: 400) + Array(repeating: (0.85, 0.6, 0.45), count: 120) + Array(repeating: (0.05, 0.05, 0.05), count: 56)
+        let p = AlbumPalette.from(pixels: pixels)
+        XCTAssertFalse(p.isMonochrome)
+        XCTAssertEqual(p.primary.h, 0.62, accuracy: 0.04, "Blue leads")
+        XCTAssertEqual(p.secondary.h, 0.06, accuracy: 0.05, "The warm tone is second")
+    }
+
+    func testBlackAndWhiteCoverStaysGrey() {
+        let pixels = (0..<576).map { i -> (Double, Double, Double) in let v = Double(i % 10) / 10; return (v, v, v) }
+        let p = AlbumPalette.from(pixels: pixels)
+        XCTAssertTrue(p.isMonochrome)
+        XCTAssertLessThan(p.primary.s, 0.05)
+    }
+
+    func testRedsEitherSideOfZeroAverageToRed() {
+        let pixels = Array(repeating: (0.9, 0.1, 0.15), count: 200) + Array(repeating: (0.9, 0.15, 0.1), count: 200)
+        let h = AlbumPalette.from(pixels: pixels).primary.h
+        XCTAssertTrue(h < 0.04 || h > 0.96, "got \(h)")
+    }
+
+    func testOneColourCoverStillHasThreeGlows() {
+        let p = AlbumPalette.from(pixels: Array(repeating: (0.2, 0.7, 0.3), count: 300))
+        XCTAssertNotEqual(p.primary, p.secondary)
+        XCTAssertNotEqual(p.secondary, p.tertiary)
+    }
+}

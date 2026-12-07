@@ -391,6 +391,12 @@ struct ScoreBadge: View {
 struct NowPlayingDetail: View {
     @ObservedObject var model: AppModel
     @ObservedObject var player: PlayerController
+    /// Colours from the cover, which tint the whole screen.
+    @State private var palette = AlbumPalette.neutral
+
+    private var artworkURL: URL? {
+        player.album?.artworkURL ?? player.current?.track.thumbnailUrl.flatMap(URL.init(string:))
+    }
 
     var body: some View {
         if let pick = player.current {
@@ -413,8 +419,12 @@ struct NowPlayingDetail: View {
                     } else {
                         // Like a music app: the album cover, then song, artist and album.
                         VStack(spacing: 3) {
-                            AlbumCover(url: player.album?.artworkURL ?? pick.track.thumbnailUrl.flatMap(URL.init(string:)), size: 176, corner: 10)
-                                .shadow(color: .black.opacity(0.25), radius: 10, y: 6)
+                            AlbumCover(url: artworkURL, size: 176, corner: 12)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(LinearGradient(colors: [palette.glow1, palette.glow2], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.5)
+                                )
+                                .shadow(color: palette.glow1.opacity(0.55), radius: 26, y: 8)
                                 .padding(.bottom, 8)
                             Text(player.album?.title ?? pick.track.title)
                                 .font(.system(size: 18, weight: .heavy))
@@ -423,7 +433,7 @@ struct NowPlayingDetail: View {
                                 .lineLimit(2)
                             Text(player.album?.artist ?? AlbumMatch.cleanArtist(pick.track.channel))
                                 .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(Theme.selectionBottom)
+                                .foregroundStyle(palette.accent)
                                 .lineLimit(1)
                             if let album = player.album?.album, !album.isEmpty {
                                 Text(album)
@@ -434,7 +444,7 @@ struct NowPlayingDetail: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    ProgressBar(current: player.currentTime, duration: player.duration)
+                    ProgressBar(current: player.currentTime, duration: player.duration, fill: LinearGradient(colors: [palette.accent, palette.glow1], startPoint: .leading, endPoint: .trailing))
                     if let next = player.upNext {
                         HStack(spacing: 6) {
                             Text("Up next")
@@ -464,19 +474,30 @@ struct NowPlayingDetail: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
                         .frame(height: 34)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.selectionGradient))
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(.white.opacity(0.12))
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.16), lineWidth: 1))
+                        )
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Opens this song in the YouTube app at the same moment")
                     Text("Scroll the wheel to scrub · centre for song info")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.rowSubtext)
-                    InspiredSection(inspired: model.inspired)
+                    InspiredSection(inspired: model.inspired, accent: palette.accent)
                         .padding(.top, 6)
                 }
                 .padding(12)
             }
             .scrollIndicators(.hidden)
+            .background(AlbumBackdrop(palette: palette))
+            // Light text on the dark, album-coloured screen.
+            .environment(\.colorScheme, .dark)
+            .task(id: artworkURL) {
+                guard let url = artworkURL, let found = await PaletteLookup.shared.palette(for: url), !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.9)) { palette = found }
+            }
             .onAppear { model.inspired.visible = true }
             .onDisappear { model.inspired.visible = false }
         } else {
@@ -498,6 +519,7 @@ struct NowPlayingDetail: View {
 /// Tap a song to play it; the songs after it follow.
 struct InspiredSection: View {
     @ObservedObject var inspired: InspiredModel
+    var accent: Color = Theme.selectionBottom
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -509,7 +531,7 @@ struct InspiredSection: View {
                     .tracking(0.6)
                     .lineLimit(1)
             }
-            .foregroundStyle(Theme.selectionBottom)
+            .foregroundStyle(accent)
 
             if let list = inspired.playlist, !list.songs.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
@@ -537,7 +559,8 @@ struct InspiredSection: View {
                             song: song,
                             isPlaying: inspired.playingIndex == i,
                             isStarting: inspired.starting == i,
-                            isUnavailable: inspired.unavailable.contains(i)
+                            isUnavailable: inspired.unavailable.contains(i),
+                            accent: accent
                         ) {
                             Haptics.select()
                             inspired.play(at: i)
@@ -580,6 +603,7 @@ struct InspiredRow: View {
     let isPlaying: Bool
     let isStarting: Bool
     let isUnavailable: Bool
+    var accent: Color = Theme.selectionBottom
     let action: () -> Void
 
     var body: some View {
@@ -602,7 +626,7 @@ struct InspiredRow: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(song.title)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isPlaying ? Theme.selectionBottom : Theme.rowText)
+                        .foregroundStyle(isPlaying ? accent : Theme.rowText)
                         .lineLimit(1)
                     Text([song.artist, song.year.map(String.init)].compactMap { $0 }.joined(separator: " · "))
                         .font(.system(size: 11))
@@ -625,17 +649,37 @@ struct InspiredRow: View {
     }
 }
 
+/// The Now Playing backdrop: a dark ground lit by the cover's colours, a main glow from the top and
+/// softer ones from the bottom corners.
+struct AlbumBackdrop: View {
+    let palette: AlbumPalette
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            ZStack {
+                palette.base
+                RadialGradient(colors: [palette.glow1.opacity(0.85), palette.glow1.opacity(0)], center: UnitPoint(x: 0.5, y: -0.05), startRadius: 0, endRadius: max(w, h) * 0.62)
+                RadialGradient(colors: [palette.glow2.opacity(0.5), palette.glow2.opacity(0)], center: UnitPoint(x: 1.05, y: 0.72), startRadius: 0, endRadius: w * 0.85)
+                RadialGradient(colors: [palette.glow3.opacity(0.45), palette.glow3.opacity(0)], center: UnitPoint(x: -0.05, y: 1.02), startRadius: 0, endRadius: w * 0.8)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 struct ProgressBar: View {
     let current: Double
     let duration: Double
+    var fill = Theme.selectionGradient
 
     var body: some View {
         VStack(spacing: 3) {
             GeometryReader { geo in
                 let fraction = duration > 0 ? min(1, max(0, current / duration)) : 0
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.divider)
-                    Capsule().fill(Theme.selectionGradient).frame(width: geo.size.width * fraction)
+                    Capsule().fill(.white.opacity(0.18))
+                    Capsule().fill(fill).frame(width: geo.size.width * fraction)
                 }
             }
             .frame(height: 6)
