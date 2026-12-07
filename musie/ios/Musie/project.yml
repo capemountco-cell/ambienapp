@@ -30,6 +30,7 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         ITSAppUsesNonExemptEncryption: false
+        UIBackgroundModes: [audio]
         MusieAPIBaseURL: https://qxicmbqqyedtggaowvrr.supabase.co/functions/v1/musie-api
     settings:
       base:
