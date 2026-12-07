@@ -490,6 +490,21 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.rows(for: .moods).count, Mood.all.count)
     }
 
+    func testPlaylistsOpenOnTheNewestPlaylistTaggedNew() async throws {
+        let (model, _) = makeModel()
+        model.push(.playlists)
+        XCTAssertEqual(model.rows(for: .playlists).map(\.id), ["new", "auto"])
+        model.activate(1) // Auto Playlist from My Likes
+        for _ in 0..<50 where model.newPlaylistId == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.newPlaylistId, "g1")
+        XCTAssertEqual(model.playlistDetails["g1"]?.items.count, 1, "Its songs are kept for the Cover Flow")
+        model.menu()
+        XCTAssertEqual(model.screen, .playlists)
+        XCTAssertEqual(model.selection, AppModel.playlistActions, "Back on Playlists, the new one is in the middle")
+        XCTAssertEqual(model.centredPlaylist?.id, "g1")
+        XCTAssertEqual(model.rows(for: .playlists)[model.selection].subtitle, "Just made · 1 songs")
+    }
+
     func testMoodSignalFromHowFarTheSongGot() {
         XCTAssertEqual(MoodModel.signal(furthest: 120, duration: 200), .played)
         XCTAssertEqual(MoodModel.signal(furthest: 198, duration: 200), .played)

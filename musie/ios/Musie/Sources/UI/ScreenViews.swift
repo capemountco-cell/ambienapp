@@ -12,7 +12,7 @@ struct DeviceScreen: View {
     /// Screens that paint themselves dark right to the edge.
     private var darkScreen: Bool {
         switch model.screen {
-        case .nowPlaying, .podcastEpisode, .moods: return true
+        case .nowPlaying, .podcastEpisode, .moods, .playlists: return true
         case .liked: return !model.likedList.isEmpty
         default: return false
         }
@@ -127,6 +127,8 @@ struct DeviceScreen: View {
             CoverFlow(model: model)
         case .moods:
             MoodFlow(model: model)
+        case .playlists:
+            PlaylistFlow(model: model)
         case let .mood(id):
             if let mood = Mood.named(id) {
                 VStack(spacing: 0) {

@@ -124,6 +124,10 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var local: LocalState
     @Published private(set) var playlists: [PlaylistSummary] = []
+    /// Songs of playlists already fetched, so Playlists' Cover Flow lists them under the cover.
+    @Published private(set) var playlistDetails: [String: PlaylistDetail] = [:]
+    /// The playlist made last in this session: Playlists opens on it and tags it NEW.
+    @Published private(set) var newPlaylistId: String?
     @Published private(set) var likes: [LikeItem] = []
     /// What the Liked Songs screen lists. Songs unliked there stay (with an empty heart) until the
     /// screen is opened again, so a mistaken tap is undone with another tap.
@@ -585,7 +589,7 @@ final class AppModel: ObservableObject {
                 Row(id: "auto", title: "Auto Playlist from My Likes", subtitle: "Musie builds one from what you love", trailing: .chevron) { [weak self] in self?.generateMix(mood: nil) },
             ]
             rows += playlists.map { p in
-                Row(id: p.id, title: p.name, subtitle: "\(p.trackCount) songs\(p.isGenerated ? " · AI playlist" : "")", trailing: .chevron) { [weak self] in self?.openPlaylist(p.id) }
+                Row(id: p.id, title: p.name, subtitle: p.id == newPlaylistId ? "Just made · \(p.trackCount) songs" : "\(p.trackCount) songs\(p.isGenerated ? " · AI playlist" : "")", trailing: .chevron) { [weak self] in self?.openPlaylist(p.id) }
             }
             return rows
 
@@ -1014,13 +1018,21 @@ final class AppModel: ObservableObject {
         perform(mood == nil ? "Mixing from your likes…" : "Building your playlist…") { [self] in
             let mix = try await api.generatePlaylist(mood: mood)
             upsert(mix.summary)
+            playlistDetails[mix.id] = mix
+            newPlaylistId = mix.id
             if case .mixes = screen { menu() }
+            // Back on Playlists, the new one is the cover in the middle.
+            if let i = stack.lastIndex(of: .playlists) { selections[i] = Self.playlistActions }
             push(.playlist(mix))
         }
     }
 
+    /// Playlists' first covers make a playlist (from a mood, from likes); the playlists follow.
+    static let playlistActions = 2
+
     private func openPlaylists() {
-        push(.playlists)
+        // Cover Flow opens on the newest playlist; with none yet, on making one.
+        push(.playlists, selecting: playlists.isEmpty ? 0 : Self.playlistActions)
         Task {
             if let fetched = try? await api.playlists() {
                 playlists = fetched
@@ -1031,9 +1043,27 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// The playlist whose cover is in the middle of Playlists, if it is one.
+    var centredPlaylist: PlaylistSummary? {
+        let i = selection - Self.playlistActions
+        return screen == .playlists && playlists.indices.contains(i) ? playlists[i] : nil
+    }
+
+    /// Fetches a playlist's songs for the Cover Flow, once.
+    func loadPlaylistDetail(_ id: String) async {
+        guard playlistDetails[id] == nil, let detail = try? await api.playlist(id: id) else { return }
+        playlistDetails[id] = detail
+    }
+
     private func openPlaylist(_ id: String) {
+        if let known = playlistDetails[id] {
+            push(.playlist(known))
+            return
+        }
         perform("Opening playlist…") { [self] in
-            push(.playlist(try await api.playlist(id: id)))
+            let detail = try await api.playlist(id: id)
+            playlistDetails[id] = detail
+            push(.playlist(detail))
         }
     }
 
@@ -1045,6 +1075,8 @@ final class AppModel: ObservableObject {
         perform("Deleting…") { [self] in
             try await api.deletePlaylist(id: p.id)
             playlists.removeAll { $0.id == p.id }
+            playlistDetails[p.id] = nil
+            if newPlaylistId == p.id { newPlaylistId = nil }
             local.playlists = playlists
             persist()
             menu()
