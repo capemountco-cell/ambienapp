@@ -70,7 +70,8 @@ final class FakeAPI: MusieAPI, @unchecked Sendable {
     func generatePlaylist(mood: String?) async throws -> PlaylistDetail {
         PlaylistDetail(id: "g1", name: "Mix", mood: mood ?? "", description: "", isGenerated: true, trackCount: 1, updatedAt: "", items: [makePick("aaaaaaaaaaa", score: 90)])
     }
-    func deletePlaylist(id: String) async throws {}
+    var deletedPlaylists: [String] = []
+    func deletePlaylist(id: String) async throws { deletedPlaylists.append(id) }
     func logPlay(_ pick: Pick, query: String?) async throws {}
     func history() async throws -> [HistoryItem] { [] }
     var likeItems: [LikeItem] = []
@@ -503,6 +504,32 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.selection, AppModel.playlistActions, "Back on Playlists, the new one is in the middle")
         XCTAssertEqual(model.centredPlaylist?.id, "g1")
         XCTAssertEqual(model.rows(for: .playlists)[model.selection].subtitle, "Just made · 1 songs")
+    }
+
+    func testHoldingCentreDeletesThePlaylistWithUndo() async throws {
+        let (model, api) = makeModel()
+        model.push(.playlists)
+        model.activate(1)
+        for _ in 0..<50 where model.newPlaylistId == nil { try await Task.sleep(for: .milliseconds(20)) }
+        model.menu()
+        XCTAssertEqual(model.centredPlaylist?.id, "g1")
+
+        model.undoWindow = .milliseconds(300)
+        model.deleteCentredPlaylist()
+        XCTAssertTrue(model.playlists.isEmpty, "Gone from the Cover Flow at once")
+        XCTAssertEqual(model.undoablePlaylist?.id, "g1")
+        XCTAssertEqual(model.toast, "Deleted “Mix”")
+        model.undoDelete()
+        XCTAssertEqual(model.playlists.map(\.id), ["g1"], "Undo brings it back")
+        XCTAssertEqual(model.centredPlaylist?.id, "g1")
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertTrue(api.deletedPlaylists.isEmpty, "Nothing was sent to the server")
+
+        model.undoWindow = .milliseconds(20)
+        model.deleteCentredPlaylist()
+        for _ in 0..<50 where api.deletedPlaylists.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(api.deletedPlaylists, ["g1"])
+        XCTAssertNil(model.undoablePlaylist)
     }
 
     func testMoodSignalFromHowFarTheSongGot() {

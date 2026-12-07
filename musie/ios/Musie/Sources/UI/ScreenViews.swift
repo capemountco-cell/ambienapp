@@ -1232,17 +1232,35 @@ struct ToastView: View {
         let message = model.toast ?? player.notice
         Group {
             if let message {
-                Text(message)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                let undoable = model.undoablePlaylist != nil && model.toast == message
+                HStack(spacing: 10) {
+                    Text(message)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                    if undoable {
+                        Button { model.undoDelete() } label: {
+                            Text("Undo")
+                                .font(.system(size: 13, weight: .heavy))
+                                .foregroundStyle(Color(red: 0.16, green: 0.07, blue: 0.03))
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 32)
+                                .background(Capsule().fill(Color(red: 1, green: 0.71, blue: 0.54)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Undo delete")
+                    }
+                }
+                    .padding(.leading, 12)
+                    .padding(.trailing, undoable ? 5 : 12)
+                    .padding(.vertical, undoable ? 5 : 8)
                     .background(Capsule().fill(Color.black.opacity(0.8)))
                     .padding(8)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .task(id: message) {
-                        try? await Task.sleep(for: .seconds(3))
+                        // Undo stays up as long as the delete waits for it.
+                        try? await Task.sleep(for: undoable ? model.undoWindow : .seconds(3))
                         if model.toast == message { model.toast = nil }
                         if player.notice == message { player.notice = nil }
                     }

@@ -175,7 +175,10 @@ struct PlaylistFlow: View {
         let colors: [Color]
         var isNew = false
         var art: [URL] = []
+        var isPlaylist: Bool { id != "new" && id != "auto" }
     }
+
+    private static let peach = Color(red: 1, green: 0.71, blue: 0.54)
 
     private static let palettes: [[Color]] = [
         [Color(red: 0.17, green: 0.25, blue: 0.56), Color(red: 0.06, green: 0.08, blue: 0.19)],
@@ -225,10 +228,15 @@ struct PlaylistFlow: View {
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text(current.caption)
-                        .font(.system(size: 13, weight: current.isNew ? .semibold : .regular))
-                        .foregroundStyle(current.isNew ? Color(red: 1, green: 0.71, blue: 0.54) : .white.opacity(0.7))
+                    Text(model.holdingDelete ? "Keep holding to delete…" : current.caption)
+                        .font(.system(size: 13, weight: current.isNew || model.holdingDelete ? .semibold : .regular))
+                        .foregroundStyle(current.isNew || model.holdingDelete ? Self.peach : .white.opacity(0.7))
                         .lineLimit(1)
+                    if current.isPlaylist, !model.holdingDelete {
+                        Text("Hold centre to delete")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
                 }
                 .padding(.horizontal, 14)
                 .id(current.id)
@@ -328,14 +336,40 @@ struct PlaylistFlow: View {
                 }
             }
             .shadow(color: .black.opacity(d == 0 ? 0.45 : 0.2), radius: 12, y: 8)
+            .scaleEffect(d == 0 && model.holdingDelete ? 0.94 : 1)
+            .overlay {
+                // Holding the centre button: a ring fills round the cover, and when it closes the playlist goes.
+                if d == 0, c.isPlaylist {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .trim(from: 0, to: model.holdingDelete ? 1 : 0)
+                        .stroke(Self.peach, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .padding(-7)
+                        .animation(model.holdingDelete ? .linear(duration: ClickWheel.holdSelectDuration) : .easeOut(duration: 0.2), value: model.holdingDelete)
+                        .accessibilityHidden(true)
+                }
+            }
+            .animation(model.holdingDelete ? .linear(duration: ClickWheel.holdSelectDuration) : .easeOut(duration: 0.2), value: model.holdingDelete)
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            if c.isPlaylist {
+                Button(role: .destructive) {
+                    model.activateSelection(index)
+                    model.deleteCentredPlaylist()
+                } label: { Label("Delete Playlist", systemImage: "trash") }
+            }
+        }
         .rotation3DEffect(.degrees(Double(-sign) * 62), axis: (x: 0, y: 1, z: 0), anchor: .center, perspective: 0.55)
         .scaleEffect(d == 0 ? 1 : 0.82)
         .brightness(d == 0 ? 0 : -min(0.45, 0.16 + Double(distance) * 0.07))
         .offset(x: x)
         .zIndex(Double(-abs(d)))
         .accessibilityLabel(c.isNew ? "\(c.title), new, \(c.caption)" : "\(c.title), \(c.caption)")
+        .accessibilityAction(named: "Delete Playlist") {
+            guard c.isPlaylist else { return }
+            model.activateSelection(index)
+            model.deleteCentredPlaylist()
+        }
         .accessibilityAddTraits(d == 0 ? .isSelected : [])
     }
 

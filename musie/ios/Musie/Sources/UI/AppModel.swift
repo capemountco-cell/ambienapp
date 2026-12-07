@@ -128,6 +128,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var playlistDetails: [String: PlaylistDetail] = [:]
     /// The playlist made last in this session: Playlists opens on it and tags it NEW.
     @Published private(set) var newPlaylistId: String?
+    /// The centre button is held on a playlist cover: a ring fills, and when it does the playlist goes.
+    @Published var holdingDelete = false
+    /// A playlist just deleted from Playlists: the toast offers Undo until the delete is sent.
+    @Published private(set) var undoablePlaylist: PlaylistSummary?
+    private var undoDetail: PlaylistDetail?
+    private var undoIndex = 0
+    private var deleteTask: Task<Void, Never>?
+    /// How long Undo is offered before the playlist is deleted on the server.
+    var undoWindow: Duration = .seconds(5)
     @Published private(set) var likes: [LikeItem] = []
     /// What the Liked Songs screen lists. Songs unliked there stay (with an empty heart) until the
     /// screen is opened again, so a mistaken tap is undone with another tap.
@@ -381,6 +390,12 @@ final class AppModel: ObservableObject {
             return
         }
         activate(selection)
+    }
+
+    /// Moves the highlight to `index` without pressing it (a long-press on a cover, say).
+    func activateSelection(_ index: Int) {
+        guard rows(for: screen).indices.contains(index) else { return }
+        selections[selections.count - 1] = index
     }
 
     func activate(_ index: Int) {
@@ -1053,6 +1068,74 @@ final class AppModel: ObservableObject {
     func loadPlaylistDetail(_ id: String) async {
         guard playlistDetails[id] == nil, let detail = try? await api.playlist(id: id) else { return }
         playlistDetails[id] = detail
+    }
+
+    /// Hold-to-delete on Playlists: the centre playlist leaves the Cover Flow at once, and the server
+    /// delete waits a few seconds so Undo can bring it back.
+    func deleteCentredPlaylist() {
+        holdingDelete = false
+        guard let p = centredPlaylist, let i = playlists.firstIndex(of: p) else { return }
+        finishPendingDelete()
+        Haptics.press()
+        undoablePlaylist = p
+        undoDetail = playlistDetails[p.id]
+        undoIndex = i
+        playlists.remove(at: i)
+        playlistDetails[p.id] = nil
+        if newPlaylistId == p.id { newPlaylistId = nil }
+        local.playlists = playlists
+        persist()
+        clampSelection()
+        toast = "Deleted “\(p.name)”"
+        let wait = undoWindow
+        deleteTask = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled else { return }
+            self?.sendPendingDelete()
+        }
+    }
+
+    /// Undo on the toast: the playlist comes back where it was.
+    func undoDelete() {
+        guard let p = undoablePlaylist else { return }
+        deleteTask?.cancel()
+        deleteTask = nil
+        undoablePlaylist = nil
+        playlists.insert(p, at: min(undoIndex, playlists.count))
+        if let d = undoDetail { playlistDetails[p.id] = d }
+        undoDetail = nil
+        local.playlists = playlists
+        persist()
+        if screen == .playlists, let last = selections.indices.last {
+            selections[last] = min(undoIndex, playlists.count - 1) + Self.playlistActions
+        }
+        toast = nil
+    }
+
+    /// Sends a delete still waiting on Undo now (a second delete doesn't wait for the first).
+    private func finishPendingDelete() {
+        deleteTask?.cancel()
+        deleteTask = nil
+        sendPendingDelete()
+    }
+
+    private func sendPendingDelete() {
+        guard let p = undoablePlaylist else { return }
+        let index = undoIndex
+        undoablePlaylist = nil
+        undoDetail = nil
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.api.deletePlaylist(id: p.id)
+            } catch {
+                // The server still has it: put it back rather than lose track of it.
+                self.playlists.insert(p, at: min(index, self.playlists.count))
+                self.local.playlists = self.playlists
+                self.persist()
+                self.toast = "Couldn't delete “\(p.name)”"
+            }
+        }
     }
 
     private func openPlaylist(_ id: String) {

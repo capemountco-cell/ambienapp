@@ -15,6 +15,12 @@ struct ClickWheel: View {
     var onScanEnd: () -> Void = {}
     var onPlayPause: () -> Void
     var onSelect: () -> Void
+    /// True where holding the centre button does something (Playlists: delete the centre playlist).
+    var canHoldSelect = false
+    /// The centre button held: `true` once the hold starts (a ring fills), then `false` if let go
+    /// early. `onHoldSelectDone` fires when the hold runs its course.
+    var onHoldSelect: (Bool) -> Void = { _ in }
+    var onHoldSelectDone: () -> Void = {}
     /// The song's accent colour, for the pressed labels and the scroll arc.
     var tint: Color = .white
 
@@ -27,6 +33,12 @@ struct ClickWheel: View {
     @State private var arcAngle: Double?
     @State private var holdTask: Task<Void, Never>?
     @State private var scanning = false
+    @State private var holdingSelect = false
+    /// The centre hold ran its course, so letting go isn't a press.
+    @State private var holdSelectFired = false
+
+    /// How long the centre button must be held, after the short wait that tells a hold from a press.
+    static let holdSelectDuration: Double = 1.2
 
     /// Length of the scroll arc as a fraction of the circle (about 25°).
     private static let arcLength = 0.07
@@ -185,6 +197,22 @@ struct ClickWheel: View {
     /// Holding ⏮ or ⏭ for half a second starts rewinding or fast-forwarding.
     private func startHold(for zone: WheelZone?) {
         holdTask?.cancel()
+        holdSelectFired = false
+        if zone == .center, canHoldSelect {
+            holdTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard !Task.isCancelled, lastAngle != nil, travelled <= 12 else { return }
+                holdingSelect = true
+                Haptics.press()
+                onHoldSelect(true)
+                try? await Task.sleep(nanoseconds: UInt64(Self.holdSelectDuration * 1_000_000_000))
+                guard !Task.isCancelled, holdingSelect else { return }
+                holdingSelect = false
+                holdSelectFired = true
+                onHoldSelectDone()
+            }
+            return
+        }
         let direction: Int
         switch zone {
         case .next: direction = 1
@@ -203,6 +231,10 @@ struct ClickWheel: View {
     private func stopHold() {
         holdTask?.cancel()
         holdTask = nil
+        if holdingSelect {
+            holdingSelect = false
+            onHoldSelect(false)
+        }
         if scanning {
             scanning = false
             onScanEnd()
@@ -239,14 +271,16 @@ struct ClickWheel: View {
             }
             .onEnded { value in
                 let wasScanning = scanning
+                let wasHolding = holdingSelect || holdSelectFired
                 stopHold()
+                holdSelectFired = false
                 defer {
                     lastAngle = nil
                     pressedZone = nil
                     arcAngle = nil
                 }
                 // A held ⏮ / ⏭ already rewound or fast-forwarded; releasing it isn't a tap.
-                if wasScanning { return }
+                if wasScanning || wasHolding { return }
                 let moved = hypot(value.translation.width, value.translation.height)
                 guard travelled < 12, moved < 14 else { return }
                 let center = CGPoint(x: radius, y: radius)
