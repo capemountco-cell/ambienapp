@@ -880,3 +880,80 @@ export function albumFromSongs(query: string, songs: CatalogSong[]): { album: st
   }
   return null;
 }
+
+// ---------- Mood playlists ----------
+
+/** A mood on the Mood screen: its id (what the app sends), name, and the sound the AI aims for. */
+export type Mood = { id: string; name: string; sound: string };
+
+export const MOODS: Mood[] = [
+  { id: "chill", name: "Chill", sound: "slow, warm and easy: mellow R&B, soft indie, lo-fi-leaning pop, gentle grooves, nothing harsh" },
+  { id: "focus", name: "Focus", sound: "steady and unobtrusive for deep work: mostly instrumental or sparse vocals, ambient electronic, post-rock, chillhop, modern classical, no sudden drops" },
+  { id: "happy", name: "Happy", sound: "bright, bouncy and feel-good: upbeat pop, funk, disco, soul and sunny indie, big singalong choruses" },
+  { id: "heartbreak", name: "Heartbreak", sound: "sad and cathartic for a breakup: ballads, slow R&B, emotional pop and acoustic songs about love lost" },
+  { id: "workout", name: "Workout", sound: "fast and loud for training: high-tempo hip-hop, trap, EDM, pop-punk and rock anthems with hard drops and no slow intros" },
+  { id: "romance", name: "Romance", sound: "close and slow: love songs, sensual R&B, soul, slow jams and tender ballads" },
+  { id: "party", name: "Party", sound: "peak-time party: dance-pop, club hip-hop, reggaeton, house and the biggest bangers people shout along to" },
+  { id: "latenight", name: "Late Night", sound: "after midnight in the city: moody R&B, synthwave, dark pop and smooth, low-lit grooves" },
+  { id: "roadtrip", name: "Road Trip", sound: "windows-down driving singalongs: classic and modern rock, pop anthems, country crossovers and big choruses" },
+  { id: "rainy", name: "Rainy Day", sound: "soft and grey: acoustic, indie folk, jazz-tinged pop, dreamy and reflective songs" },
+  { id: "confidence", name: "Confidence", sound: "main-character energy: swaggering hip-hop, empowering pop and strutting anthems" },
+  { id: "throwback", name: "Throwback", sound: "nostalgic hits from the 90s and 2000s: pop, R&B, hip-hop and rock everyone grew up on" },
+];
+
+export function moodById(id: unknown): Mood | null {
+  return MOODS.find((m) => m.id === String(id ?? "")) ?? null;
+}
+
+export type MoodSignal = { title: string; artist: string; signal: string };
+export type MoodTaste = { loved: { title: string; artist: string }[]; skipped: { title: string; artist: string }[]; heard: { title: string; artist: string }[] };
+
+/**
+ * What a listener's plays in a mood say (newest first): songs they liked or listened through are
+ * loved, songs they skipped (their latest word on them, and never liked) are skipped, and every
+ * song is heard.
+ */
+export function moodTaste(rows: MoodSignal[]): MoodTaste {
+  const songs = new Map<string, { title: string; artist: string; latest: string; liked: boolean }>();
+  for (const r of rows) {
+    const key = `${plainKey(r.artist)}|${plainKey(r.title)}`;
+    if (!plainKey(r.title)) continue;
+    const s = songs.get(key);
+    if (s) {
+      s.liked ||= r.signal === "liked";
+    } else {
+      songs.set(key, { title: r.title, artist: r.artist, latest: r.signal, liked: r.signal === "liked" });
+    }
+  }
+  const all = [...songs.values()];
+  const pick = (s: { title: string; artist: string }) => ({ title: s.title, artist: s.artist });
+  return {
+    loved: all.filter((s) => s.liked || s.latest === "played").slice(0, 15).map(pick),
+    skipped: all.filter((s) => !s.liked && s.latest === "skipped").slice(0, 15).map(pick),
+    heard: all.slice(0, 40).map(pick),
+  };
+}
+
+/** Leaves out songs the listener skipped in this mood. */
+export function withoutSkipped<T extends { title: string; artist: string }>(songs: T[], skipped: { title: string; artist: string }[]): T[] {
+  const no = new Set(skipped.map((s) => `${plainKey(s.artist)}|${plainKey(s.title)}`));
+  return songs.filter((s) => !no.has(`${plainKey(s.artist)}|${plainKey(s.title)}`));
+}
+
+export const MOOD_PROMPT = `You are a music curator who builds the perfect playlist for one mood, for one listener.
+
+You get the mood, the sound it calls for, and what this listener did with earlier picks for this mood:
+- loved: songs they listened through or liked here. They show the listener's taste in this mood (genres, eras, language, energy). Lean the whole playlist towards them: more songs like these, by those artists and their peers. You may include up to 3 loved songs again.
+- skipped: songs they skipped here. Never include them, and avoid songs that sound close to them.
+- heard: songs they already got for this mood. Apart from the loved ones above, pick songs not on this list.
+With no loved songs yet, pick the strongest, most popular fits for the mood.
+
+First write the brief: one sentence on the sound you are going for (genres, era, tempo, energy, peers), shaped by the loved songs when there are any.
+
+Then follow your brief exactly and pick 20 songs:
+- Real, released songs only, with their official title and the main credited artist as streaming services list them. Never invent a song.
+- Studio versions: no live (en vivo), remix, sped up, cover or karaoke versions.
+- At most two songs by any one artist.
+- Mostly well-known songs that fit the mood perfectly, plus a few deeper cuts with the same feel.
+- Order them so the playlist flows, the strongest fits first.
+Also give the playlist a short, evocative name (2-4 words, no quotes, not just the mood's name).`;

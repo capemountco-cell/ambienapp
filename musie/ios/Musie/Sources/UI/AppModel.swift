@@ -9,6 +9,8 @@ enum Screen: Hashable {
     case search
     case results(SearchResponse)
     case nowPlaying
+    case moods
+    case mood(String)
     case scorecard(Pick)
     case playlists
     case mixes
@@ -36,6 +38,8 @@ enum Screen: Hashable {
         case .search: return "Search"
         case let .results(r): return r.playlistName
         case .nowPlaying: return "Now Playing"
+        case .moods: return "Mood"
+        case let .mood(id): return Mood.named(id)?.name ?? "Mood"
         case .scorecard: return "Song Info"
         case .playlists: return "Playlists"
         case .mixes: return "New Playlist"
@@ -173,6 +177,8 @@ final class AppModel: ObservableObject {
     let widgetSync: WidgetSync
     /// The AI playlist curated from the song that's playing, shown under Now Playing.
     let inspired: InspiredModel
+    /// Mood playlists the AI curates and every play tunes.
+    let moods: MoodModel
     let settings: Settings
     private let store: LocalStore
 
@@ -201,6 +207,7 @@ final class AppModel: ObservableObject {
         self.player = player
         self.widgetSync = WidgetSync(player: player, api: api)
         self.inspired = InspiredModel(api: api, player: player, cache: InspiredCache(url: store.inspiredCacheURL))
+        self.moods = MoodModel(api: api, player: player)
         local = store.load()
         playlists = local.playlists
         player.onQueueChange = { [weak self] queue in
@@ -220,6 +227,11 @@ final class AppModel: ObservableObject {
                 guard let self, state == .playing || state == .loading else { return }
                 if self.podcast.isPlaying { self.podcast.pause() }
             }
+            .store(in: &cancellables)
+        // The mood screen's rows come from the mood model.
+        moods.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
         // Menus show whether an episode is playing; the clock ticking doesn't need to redraw them.
         podcast.$isPlaying.removeDuplicates().map { _ in () }
@@ -450,9 +462,8 @@ final class AppModel: ObservableObject {
             var rows: [Row] = [
                 Row(id: "search", title: "Search", trailing: .chevron) { [weak self] in self?.push(.search) },
             ]
-            if player.current != nil {
-                rows.append(Row(id: "now", title: "Now Playing", trailing: .chevron) { [weak self] in self?.push(.nowPlaying) })
-            } else if let last = local.lastResults {
+            rows.append(Row(id: "moods", title: "Mood", subtitle: "Playlists that learn what you like", trailing: .chevron) { [weak self] in self?.openMoods() })
+            if player.current == nil, let last = local.lastResults {
                 rows.append(Row(id: "last", title: "Last Search", subtitle: last.query, trailing: .chevron) { [weak self] in self?.push(.results(last)) })
             }
             rows += [
@@ -523,6 +534,14 @@ final class AppModel: ObservableObject {
 
         case .nowPlaying, .podcastEpisode:
             return []
+
+        case .moods:
+            return Mood.all.map { m in
+                Row(id: "mood-\(m.id)", title: m.name, subtitle: m.tagline, trailing: .chevron) { [weak self] in self?.openMood(m.id) }
+            }
+
+        case let .mood(id):
+            return moodRows(id)
 
         case .podcasts, .podcastTop, .podcastSearch, .myShows, .podcastShow:
             return podcastRows(for: screen)
@@ -1507,8 +1526,56 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: Moods
+
+    func openMoods() {
+        // Lands on the mood last opened, so coming back feels like the wheel never moved.
+        let i = moods.moodId.flatMap { id in Mood.all.firstIndex { $0.id == id } } ?? 0
+        push(.moods, selecting: i)
+    }
+
+    func openMood(_ id: String) {
+        moods.open(id)
+        push(.mood(id))
+    }
+
+    func moodRows(_ id: String) -> [Row] {
+        guard moods.moodId == id else { return [] }
+        var rows: [Row] = []
+        if let list = moods.playlist, !list.songs.isEmpty {
+            rows.append(Row(id: "mood-play", title: "Play \(list.name)", subtitle: moodTuning(list), trailing: .chevron) { [weak self] in
+                self?.moods.playAll()
+            })
+            rows.append(Row(id: "mood-fresh", title: "Fresh Picks", subtitle: "New songs for this mood", trailing: .chevron) { [weak self] in
+                self?.moods.freshPicks()
+            })
+            if let failed = moods.failed {
+                rows.append(Row(id: "mood-failed", title: failed))
+            }
+            for (i, song) in list.songs.enumerated() where !moods.unavailable.contains(i) {
+                let playing = moods.playingIndex == i
+                let starting = moods.starting == i
+                let subtitle = starting ? "Finding the official video…" : (playing ? "Playing · \(song.artist)" : song.artist)
+                rows.append(Row(id: "mood-song-\(song.id)", title: song.title, subtitle: subtitle, trailing: playing ? .text("♪") : .none) { [weak self] in
+                    self?.moods.play(at: i)
+                })
+            }
+        } else if moods.loading {
+            rows.append(Row(id: "mood-loading", title: "Curating your \(Mood.named(id)?.name ?? "mood") playlist…", subtitle: "The AI is picking songs"))
+        } else if let failed = moods.failed {
+            rows.append(Row(id: "mood-retry", title: "Try Again", subtitle: failed, trailing: .chevron) { [weak self] in self?.moods.open(id) })
+        }
+        return rows
+    }
+
+    private func moodTuning(_ list: MoodPlaylist) -> String {
+        let n = list.tunedBy ?? 0
+        return n == 0 ? "\(list.songs.count) songs · plays tune it to you" : "\(list.songs.count) songs · tuned by \(n) of your plays"
+    }
+
     func toggleLike(_ pick: Pick) {
         let liked = !likedIds.contains(pick.id)
+        if liked { moods.liked(pick) }
         if liked {
             local.likedIds.append(pick.id)
             likes.insert(LikeItem(likedAt: ISO8601DateFormatter().string(from: Date()), track: pick.track), at: 0)

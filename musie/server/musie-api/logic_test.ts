@@ -34,6 +34,9 @@ import {
   sanitizeScores,
   scoreSong,
   words,
+  moodById,
+  moodTaste,
+  withoutSkipped,
 } from "./logic.ts";
 
 function cand(id: string, duration: number | null = 200): Candidate {
@@ -456,4 +459,30 @@ Deno.test("a sped-up take on the artist's own channel is shown even when Apple d
 Deno.test("titles that name another take of a song", () => {
   const t = (title: string) => isTake({ videoId: "x", title, channel: "c", description: "", thumbnailUrl: null, durationSeconds: 150, publishedAt: null });
   assertEquals([t("DOD (Sped Up)"), t("Song - Slowed"), t("JT - DOD (Official Audio)"), t("DOD")], [true, true, false, false]);
+});
+
+Deno.test("moodTaste: newest signal wins, likes always count as loved", () => {
+  const t = moodTaste([
+    { title: "A", artist: "X", signal: "skipped" },
+    { title: "A", artist: "X", signal: "played" },
+    { title: "B", artist: "Y", signal: "played" },
+    { title: "C", artist: "Z", signal: "skipped" },
+    { title: "C", artist: "Z", signal: "liked" },
+    { title: "D", artist: "W", signal: "skipped" },
+  ]);
+  const names = (l: { title: string }[]) => l.map((s) => s.title).sort();
+  assertEquals(names(t.loved), ["B", "C"]);
+  assertEquals(names(t.skipped), ["A", "D"]);
+  assertEquals(names(t.heard), ["A", "B", "C", "D"]);
+});
+
+Deno.test("withoutSkipped drops skipped songs, ignoring case", () => {
+  const songs = [{ title: "Hello", artist: "Adele" }, { title: "Run", artist: "Joji" }];
+  const kept = withoutSkipped(songs as never, [{ title: "hello", artist: "ADELE" }]);
+  assertEquals((kept as { title: string }[]).map((s) => s.title), ["Run"]);
+});
+
+Deno.test("moodById knows the moods", () => {
+  assertEquals(moodById("chill")?.name, "Chill");
+  assertEquals(moodById("nope"), null);
 });
