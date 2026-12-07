@@ -800,14 +800,15 @@ final class IdentifySongTests: XCTestCase {
 
     func testMainMenuOffersIdentifySong() {
         let (model, _, _) = makeModel()
-        XCTAssertEqual(model.rows(for: .main).map(\.id).prefix(2), ["search", "identify"])
+        let ids = model.rows(for: .main).map(\.id)
+        XCTAssertEqual(ids.firstIndex(of: "identify"), ids.firstIndex(of: "liked").map { $0 + 1 })
     }
 
     func testMatchShowsSongRemembersItAndPlaysIt() async {
         let (model, api, ident) = makeModel()
         ident.result = .success(song)
         api.nextSongs = [makePick("aaaaaaaaaaa", score: 90)]
-        model.activate(1)
+        model.activate(model.rows(for: .main).firstIndex { $0.id == "identify" }!)
         XCTAssertEqual(model.screen, .identify)
         await settle(model)
         XCTAssertEqual(model.identifyState, .matched(song))

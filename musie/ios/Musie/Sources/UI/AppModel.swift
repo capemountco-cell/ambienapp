@@ -322,7 +322,6 @@ final class AppModel: ObservableObject {
         case .main:
             var rows: [Row] = [
                 Row(id: "search", title: "Search", trailing: .chevron) { [weak self] in self?.push(.search) },
-                Row(id: "identify", title: "Identify Song", subtitle: "Shazam what's playing around you", trailing: .chevron) { [weak self] in self?.openIdentify() },
             ]
             if player.current != nil {
                 rows.append(Row(id: "now", title: "Now Playing", trailing: .chevron) { [weak self] in self?.push(.nowPlaying) })
@@ -332,6 +331,7 @@ final class AppModel: ObservableObject {
             rows += [
                 Row(id: "mixes", title: "Playlists", trailing: .chevron) { [weak self] in self?.openPlaylists() },
                 Row(id: "liked", title: "Liked Songs", trailing: .chevron) { [weak self] in self?.openLiked() },
+                Row(id: "identify", title: "Identify Song", subtitle: "Shazam what's playing around you", trailing: .chevron) { [weak self] in self?.openIdentify() },
                 Row(id: "history", title: "History", trailing: .chevron) { [weak self] in self?.openHistory() },
                 Row(id: "settings", title: "Settings", trailing: .chevron) { [weak self] in self?.openSettings() },
             ]
