@@ -430,3 +430,72 @@ struct MusiePreviousIntent: AudioPlaybackIntent {
         return .result()
     }
 }
+
+// MARK: Liking a friend's song from the widget
+
+/// The ids of your liked songs, shared with the widgets so a heart shows filled. The app writes it
+/// whenever its likes change; the widget's heart adds to it.
+enum LikedSongs {
+    static let key = "likedVideoIds"
+
+    static func load() -> Set<String> {
+        Set(MusieShared.defaults?.stringArray(forKey: key) ?? [])
+    }
+
+    static func save(_ ids: [String]) {
+        MusieShared.defaults?.set(Array(ids.prefix(1000)), forKey: key)
+    }
+
+    static func contains(_ videoId: String) -> Bool { load().contains(videoId) }
+
+    static func add(_ videoId: String) {
+        var ids = MusieShared.defaults?.stringArray(forKey: key) ?? []
+        guard !ids.contains(videoId) else { return }
+        ids.insert(videoId, at: 0)
+        save(ids)
+    }
+
+    /// Asks the server to like the song. Every song a friend can play came from the server, so it knows it.
+    static func like(videoId: String) async throws {
+        guard let token = MusieShared.deviceToken else { throw URLError(.userAuthenticationRequired) }
+        var request = URLRequest(url: MusieShared.baseURL.appendingPathComponent("likes"))
+        request.httpMethod = "POST"
+        request.setValue(token, forHTTPHeaderField: "X-Musie-Token")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 15
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["videoId": videoId, "liked": true])
+        let (_, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+    }
+}
+
+/// The heart on the Friends widget: likes the song your friend is playing, in one tap.
+struct MusieLikeFriendSongIntent: AppIntent {
+    static var title: LocalizedStringResource = "Like Friend's Song"
+    static var description: IntentDescription = IntentDescription("Adds the song your friend is playing to your likes in Musie.")
+    static var isDiscoverable = false
+
+    @Parameter(title: "Video") var videoId: String
+    @Parameter(title: "Title") var songTitle: String
+    @Parameter(title: "Artist") var artist: String
+    @Parameter(title: "Cover") var artworkURL: String?
+
+    init() {}
+
+    init(song: FriendNowPlaying) {
+        videoId = song.videoId
+        songTitle = song.title
+        artist = song.artist
+        artworkURL = song.artworkUrl
+    }
+
+    func perform() async throws -> some IntentResult {
+        // Filled at once; the server catches up. If it fails, the heart empties on the next refresh.
+        LikedSongs.add(videoId)
+        try await LikedSongs.like(videoId: videoId)
+        WidgetCenter.shared.reloadTimelines(ofKind: MusieShared.friendsKind)
+        return .result()
+    }
+}

@@ -585,15 +585,23 @@ struct FriendTile: View {
             .tracking(0.7)
             .textCase(.uppercase)
             .lineLimit(1)
-            Text(card.friend.nowPlaying?.title ?? "Nothing played yet")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(dark ? Color.white : Color(red: 0.07, green: 0.07, blue: 0.07))
-                .lineLimit(1)
-                .padding(.top, 3)
-            Text(card.friend.nowPlaying?.artist ?? " ")
-                .font(.system(size: 11))
-                .foregroundStyle(dark ? Color.white.opacity(0.65) : Color(red: 0.35, green: 0.35, blue: 0.38))
-                .lineLimit(1)
+            HStack(alignment: .bottom, spacing: 6) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(card.friend.nowPlaying?.title ?? "Nothing played yet")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(dark ? Color.white : Color(red: 0.07, green: 0.07, blue: 0.07))
+                        .lineLimit(1)
+                        .padding(.top, 3)
+                    Text(card.friend.nowPlaying?.artist ?? " ")
+                        .font(.system(size: 11))
+                        .foregroundStyle(dark ? Color.white.opacity(0.65) : Color(red: 0.35, green: 0.35, blue: 0.38))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if let song = card.friend.nowPlaying {
+                    LikeHeart(song: song, dark: dark)
+                }
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -611,6 +619,26 @@ struct FriendTile: View {
         } else {
             Text(card.friend.displayName).foregroundStyle(idle)
         }
+    }
+}
+
+/// One tap adds your friend's song to your likes; filled once it's in them.
+struct LikeHeart: View {
+    let song: FriendNowPlaying
+    let dark: Bool
+
+    var body: some View {
+        let liked = LikedSongs.contains(song.videoId)
+        Button(intent: MusieLikeFriendSongIntent(song: song)) {
+            Image(systemName: liked ? "heart.fill" : "heart")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(liked ? Color.pink : (dark ? Color.white.opacity(0.8) : Color(red: 0.35, green: 0.35, blue: 0.38)))
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(dark ? Color.white.opacity(0.1) : Color.black.opacity(0.06)))
+        }
+        .buttonStyle(.plain)
+        .disabled(liked)
+        .accessibilityLabel(liked ? "\(song.title) is in your likes" : "Like \(song.title)")
     }
 }
 
