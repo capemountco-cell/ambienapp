@@ -9,8 +9,13 @@ struct DeviceScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TitleBar(title: model.screen.title, isHome: model.screen == .main, state: player.state, hasTrack: player.current != nil)
-            if player.current != nil {
+            if let pick = player.current, model.screen != .nowPlaying {
+                // In the menus the song keeps playing; the title bar carries it so the list gets the screen.
+                NowPlayingBar(pick: pick, player: player) { model.showNowPlaying() }
+            } else {
+                TitleBar(title: model.screen.title, isHome: model.screen == .main, state: player.state, hasTrack: player.current != nil)
+            }
+            if player.current != nil, model.screen == .nowPlaying {
                 PlayerDock(player: player) { model.player.stop() }
             }
             ZStack {
@@ -85,6 +90,72 @@ struct TitleBar: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.18)).frame(height: 0.5) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The title bar while a song plays and you're in a menu: a small live video, then the song and
+/// artist, scrolling when they don't fit. Tapping it opens Now Playing.
+struct NowPlayingBar: View {
+    let pick: Pick
+    @ObservedObject var player: PlayerController
+    var onOpen: () -> Void
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: 8) {
+                YouTubePlayerView(webView: player.webView)
+                    .frame(width: 46, height: 26)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .allowsHitTesting(false)
+                MarqueeText(title: pick.track.title, artist: pick.track.channel)
+                    .frame(maxWidth: .infinity)
+                Image(systemName: player.state == .playing ? "play.fill" : "pause.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .frame(width: 16)
+            }
+            .foregroundStyle(Theme.titleText)
+            .padding(.horizontal, 8)
+            .frame(height: Theme.titleBarHeight + 8)
+            .background(LinearGradient(colors: [Theme.titleBarTop, Theme.titleBarBottom], startPoint: .top, endPoint: .bottom))
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.18)).frame(height: 0.5) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Now playing: \(pick.track.title) by \(pick.track.channel)")
+        .accessibilityHint("Opens Now Playing")
+    }
+}
+
+/// Song and artist on one line; scrolls slowly when it's wider than the bar.
+struct MarqueeText: View {
+    let title: String
+    let artist: String
+    @State private var textWidth: CGFloat = 0
+    private let gap: CGFloat = 36
+    private let speed: CGFloat = 28
+
+    var body: some View {
+        GeometryReader { geo in
+            let overflow = textWidth > geo.size.width
+            TimelineView(.animation(paused: !overflow)) { context in
+                let cycle = textWidth + gap
+                let travelled = CGFloat(context.date.timeIntervalSinceReferenceDate) * speed
+                HStack(spacing: gap) {
+                    label.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 }
+                    if overflow { label }
+                }
+                .offset(x: overflow && cycle > 0 ? -travelled.truncatingRemainder(dividingBy: cycle) : 0)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: overflow ? .leading : .center)
+            }
+        }
+        .clipped()
+        .accessibilityHidden(true)
+    }
+
+    private var label: some View {
+        (Text(title).font(.system(size: 14, weight: .bold)) + Text("  ·  \(artist)").font(.system(size: 14)))
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 

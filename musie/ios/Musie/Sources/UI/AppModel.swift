@@ -148,6 +148,18 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// From the title bar: jump to Now Playing, or back to it if it's already in the stack.
+    func showNowPlaying() {
+        guard player.current != nil, screen != .nowPlaying else { return }
+        if let i = stack.lastIndex(of: .nowPlaying) {
+            stack.removeSubrange((i + 1)...)
+            selections.removeSubrange((i + 1)...)
+            textFocused = false
+        } else {
+            push(.nowPlaying)
+        }
+    }
+
     func replaceTop(with screen: Screen) {
         guard stack.count > 1 else { return }
         stack[stack.count - 1] = screen

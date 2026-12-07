@@ -354,6 +354,22 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.local.recentSearches.first, "billie")
     }
 
+    func testTitleBarJumpsBackToNowPlaying() {
+        let (model, _) = makeModel()
+        let response = SearchResponse(query: "q", interpretation: "i", playlistName: "P", moodTags: [], picks: [makePick("aaaaaaaaaaa", score: 91)])
+        model.push(.results(response))
+        model.activate(3) // plays the song and opens Now Playing
+        XCTAssertEqual(model.screen, .nowPlaying)
+        model.push(.settings)
+        model.showNowPlaying()
+        XCTAssertEqual(model.screen, .nowPlaying)
+        XCTAssertEqual(model.stack.filter { $0 == .nowPlaying }.count, 1, "No duplicate Now Playing screens")
+        model.menu()
+        model.menu()
+        model.showNowPlaying()
+        XCTAssertEqual(model.screen, .nowPlaying)
+    }
+
     func testRenamedMenus() {
         let (model, _) = makeModel()
         let titles = model.rows(for: .main).map(\.title)
