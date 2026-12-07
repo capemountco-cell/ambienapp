@@ -303,10 +303,19 @@ struct MenuList: View {
 
     var body: some View {
         let rows = model.rows(for: model.screen)
+        // A text field at the top stays pinned: the list scrolls under it, never past it.
+        let pinned = rows.first?.isTextField == true
+        VStack(spacing: 0) {
+            if pinned, let field = rows.first {
+                rowView(field, index: 0, selected: model.selection == 0)
+                    .background(Theme.screen)
+                    .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
+                    .zIndex(1)
+            }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    ForEach(Array(rows.enumerated()).filter { !pinned || $0.offset > 0 }, id: \.element.id) { index, row in
                         rowView(row, index: index, selected: index == model.selection)
                             .id(row.id)
                     }
@@ -315,8 +324,14 @@ struct MenuList: View {
             .scrollIndicators(.hidden)
             .onChange(of: model.selection) { _, newValue in
                 guard rows.indices.contains(newValue) else { return }
+                if pinned && newValue == 0 {
+                    // The field is pinned; bring the list back to its top instead.
+                    if rows.count > 1 { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(rows[1].id, anchor: .top) } }
+                    return
+                }
                 withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(rows[newValue].id) }
             }
+        }
         }
         .onChange(of: model.textFocused) { _, focused in fieldFocused = focused }
         .onChange(of: fieldFocused) { _, focused in if model.textFocused != focused { model.textFocused = focused } }
