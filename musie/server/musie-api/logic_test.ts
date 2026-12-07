@@ -1,5 +1,7 @@
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import {
+  parseClock,
+  parseSiteSearch,
   canonicalQuery,
   songKey,
   uniqueSongs,
@@ -305,4 +307,27 @@ Deno.test("uniqueSongs keeps one entry per song across albums and featured credi
   const list = uniqueSongs([s("WAP (feat. Megan Thee Stallion)", "Cardi B"), s("WAP", "Cardi B"), s("Bodak Yellow", "Cardi B")]);
   assertEquals(list.map((x) => x.trackName), ["WAP (feat. Megan Thee Stallion)", "Bodak Yellow"]);
   assertEquals(songKey(s("Beyoncé", "Café Tacvba")), "cafe tacvba|beyonce");
+});
+
+Deno.test("parseSiteSearch keeps plain videos with a length from a youtube.com search answer", () => {
+  const video = (videoId: string, title: string, channel: string, length?: string) => ({
+    videoRenderer: { videoId, title: { runs: [{ text: title }] }, ownerText: { runs: [{ text: channel }] },
+      lengthText: length ? { simpleText: length } : undefined, thumbnail: { thumbnails: [{ url: "https://i.ytimg.com/vi/x/default.jpg" }, { url: "https://i.ytimg.com/vi/x/hq720.jpg?sqp=abc" }] } },
+  });
+  const raw = { contents: { twoColumnSearchResultsRenderer: { primaryContents: { sectionListRenderer: { contents: [
+    { itemSectionRenderer: { contents: [
+      video("DyDfgMOUjCI", "Billie Eilish - bad guy", "Billie Eilish", "3:26"),
+      { adSlotRenderer: {} },
+      video("liveLIVElive", "Billie Eilish radio 24/7", "Some Channel"),
+      { shelfRenderer: {} },
+      video("bad id", "x", "y", "1:00"),
+    ] } },
+    { continuationItemRenderer: {} },
+  ] } } } } };
+  const out = parseSiteSearch(raw);
+  assertEquals(out.length, 1);
+  assertEquals(out[0], { videoId: "DyDfgMOUjCI", title: "Billie Eilish - bad guy", channel: "Billie Eilish", description: "", thumbnailUrl: "https://i.ytimg.com/vi/x/hq720.jpg", durationSeconds: 206, publishedAt: null });
+  assertEquals(parseSiteSearch({}), []);
+  assertEquals(parseClock("1:02:03"), 3723);
+  assertEquals(parseClock("LIVE"), null);
 });

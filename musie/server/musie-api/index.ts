@@ -21,6 +21,7 @@ import {
   sanitizeInspired,
   type Candidate,
   cacheKey,
+  parseSiteSearch,
   canonicalQuery,
   plainKey,
   songKey,
@@ -136,13 +137,49 @@ async function youtube(path: string, params: Record<string, string>): Promise<Re
 }
 
 /**
- * One YouTube query → embeddable music videos with durations. Cached for 30 days: which videos
- * match a song barely changes, and YouTube allows only about 100 searches a day.
+ * A search on youtube.com itself, the way the website does it (its own search endpoint, no API
+ * key, no daily quota). Personal app only: this is not the public API. Returns [] on any failure
+ * so the caller can fall back to the Data API.
+ */
+async function siteSearch(query: string): Promise<Candidate[]> {
+  try {
+    const res = await fetch("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15" },
+      body: JSON.stringify({
+        context: { client: { clientName: "WEB", clientVersion: "2.20241201.00.00", hl: "en", gl: "US" } },
+        query,
+        params: "EgIQAQ==", // videos only
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      console.error("site search error", res.status);
+      return [];
+    }
+    return parseSiteSearch(await res.json()).slice(0, 20);
+  } catch (e) {
+    console.error("site search failed", String(e));
+    return [];
+  }
+}
+
+/**
+ * One YouTube query → music videos with durations, from youtube.com's own search (no quota), or
+ * the Data API when that fails. Cached for 30 days: which videos match a song barely changes.
  */
 async function searchYouTube(query: string): Promise<Candidate[]> {
   const key = cacheKey(query);
   const cached = await sql`select payload from musie.search_cache where cache_key = ${key} and created_at > now() - interval '30 days'`;
   if (cached.length > 0) return cached[0].payload as Candidate[];
+
+  // youtube.com's own search first: no key and no daily cap. The Data API is the backup.
+  const site = await siteSearch(query);
+  if (site.length > 0) {
+    await sql`insert into musie.search_cache (cache_key, payload) values (${key}, ${sql.json(site)})
+              on conflict (cache_key) do update set payload = excluded.payload, created_at = now()`;
+    return site;
+  }
 
   const search = await youtube("search", {
     part: "snippet",

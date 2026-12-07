@@ -625,3 +625,44 @@ export function canonicalQuery(query: string, catalog: CatalogSong[]): string {
     (words.length <= names.length && words.every((w, i) => names[i].startsWith(w)));
   return prefix ? artist : query;
 }
+
+/** "3:26" or "1:02:03" → seconds, or null. */
+export function parseClock(text: string | undefined | null): number | null {
+  if (!text || !/^\d+(:\d{1,2}){1,2}$/.test(text.trim())) return null;
+  return text.trim().split(":").reduce((total, part) => total * 60 + Number(part), 0);
+}
+
+/**
+ * Videos from a youtube.com search answer (the site's own search endpoint, no API key, no daily
+ * cap). Only plain videos: no shorts, playlists, channels, ads or live streams.
+ */
+export function parseSiteSearch(raw: unknown): Candidate[] {
+  const sections = (raw as any)?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents;
+  if (!Array.isArray(sections)) return [];
+  const out: Candidate[] = [];
+  for (const section of sections) {
+    for (const item of section?.itemSectionRenderer?.contents ?? []) {
+      const v = item?.videoRenderer;
+      const id = v?.videoId;
+      if (typeof id !== "string" || !/^[A-Za-z0-9_-]{11}$/.test(id)) continue;
+      const durationSeconds = parseClock(v.lengthText?.simpleText);
+      if (durationSeconds === null) continue; // live streams and premieres have no length
+      const title = (v.title?.runs ?? []).map((r: any) => r?.text ?? "").join("") || v.title?.simpleText || "";
+      const channel = (v.ownerText?.runs ?? []).map((r: any) => r?.text ?? "").join("");
+      if (!title || !channel) continue;
+      const thumbs = v.thumbnail?.thumbnails;
+      const thumb = Array.isArray(thumbs) && thumbs.length ? String(thumbs[thumbs.length - 1]?.url ?? "").split("?")[0] : "";
+      const snippet = (v.detailedMetadataSnippets?.[0]?.snippetText?.runs ?? []).map((r: any) => r?.text ?? "").join("");
+      out.push({
+        videoId: id,
+        title: cleanText(title, 140),
+        channel: cleanText(channel, 80),
+        description: cleanText(snippet, 160),
+        thumbnailUrl: thumb || `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+        durationSeconds,
+        publishedAt: null,
+      });
+    }
+  }
+  return out;
+}
