@@ -28,20 +28,24 @@ struct DeviceScreen: View {
             if player.current != nil, model.screen == .nowPlaying, model.settings.showVideo {
                 PlayerDock(player: player) { model.player.stop() }
             }
+            // Loading never covers the screen: a slim strip under the title bar while the song and
+            // menus stay visible and usable.
+            if let busy = model.busy {
+                BusyStrip(message: busy)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
             ZStack {
                 // Every screen change cross-fades, like the colours do: Cover Flow into Now Playing,
                 // a menu into the next one, and back again.
                 content
                     .id(screenKey)
                     .transition(.opacity)
-                if let busy = model.busy {
-                    BusyOverlay(message: busy)
-                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .animation(reduceMotion ? nil : Theme.screenFade, value: screenKey)
             .overlay(alignment: .bottom) { ToastView(model: model, player: player) }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.busy)
         .background(alignment: .topLeading) {
             // With video off the player still has to live in the window to keep playing: keep it tiny and out of sight.
             if player.current != nil, !model.settings.showVideo {
@@ -967,20 +971,28 @@ struct IdentifyHeader: View {
     }
 }
 
-struct BusyOverlay: View {
+/// A one-line loading strip under the title bar. It never covers what's on screen.
+struct BusyStrip: View {
     let message: String
 
     var body: some View {
-        VStack(spacing: 10) {
-            ProgressView().tint(Theme.accentInk).controlSize(.large)
+        HStack(spacing: 8) {
+            ProgressView().tint(Theme.accentInk).controlSize(.small)
             Text(message)
-                .font(.system(size: 14, weight: .semibold))
-                .multilineTextAlignment(.center)
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.rowText)
-                .padding(.horizontal, 16)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.screen.opacity(0.94))
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+        .frame(maxWidth: .infinity)
+        .background(Color.black.opacity(0.05))
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.1)).frame(height: 1) }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(message)
+        .accessibilityAddTraits(.updatesFrequently)
     }
 }
 
