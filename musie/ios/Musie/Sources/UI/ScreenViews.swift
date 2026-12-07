@@ -1030,10 +1030,10 @@ struct CoverFlow: View {
         let rows = model.rows(for: .liked)
         let ink = palette ?? .neutral
         GeometryReader { geo in
-            let side = min(geo.size.width * 0.52, geo.size.height * 0.46)
-            VStack(spacing: 0) {
-                Spacer(minLength: 6)
-                ZStack {
+            // The cover, its reflection and the caption sit as one group in the middle of the screen.
+            let side = min(geo.size.width * 0.62, geo.size.height * 0.5)
+            VStack(spacing: 12) {
+                ZStack(alignment: .top) {
                     ForEach(Array(items.enumerated()), id: \.element.track.videoId) { i, item in
                         let d = i - centre
                         if abs(d) <= 4 {
@@ -1041,12 +1041,10 @@ struct CoverFlow: View {
                         }
                     }
                 }
-                .frame(width: geo.size.width, height: side * 1.38)
+                .frame(width: geo.size.width, height: side * 1.33, alignment: .top)
                 .contentShape(Rectangle())
                 .gesture(swipe(side: side))
-                Spacer(minLength: 4)
                 caption(rows: rows, ink: ink)
-                Spacer(minLength: 8)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -1099,7 +1097,7 @@ struct CoverFlow: View {
         .rotation3DEffect(.degrees(Double(-sign) * 62), axis: (x: 0, y: 1, z: 0), anchor: .center, perspective: 0.55)
         .scaleEffect(d == 0 ? 1 : 0.84)
         .brightness(d == 0 ? 0 : -min(0.45, 0.16 + Double(distance) * 0.07))
-        .offset(x: x, y: -side * 0.08)
+        .offset(x: x)
         .zIndex(Double(-abs(d)))
         .accessibilityLabel("\(item.track.title), \(item.track.channel)")
         .accessibilityHint("Plays this song")
