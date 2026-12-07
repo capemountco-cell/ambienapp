@@ -9,6 +9,8 @@ export type Candidate = {
   thumbnailUrl: string | null;
   durationSeconds: number | null;
   publishedAt: string | null;
+  /** All-time views, when the search answer shows them. */
+  views?: number | null;
 };
 
 export type Score = { videoId: string; score: number; reasons: string[]; tags: string[] };
@@ -331,6 +333,7 @@ export type CatalogSong = {
   collectionName: string;
   artworkUrl100: string | null;
   trackTimeMillis: number | null;
+  releaseDate?: string | null;
 };
 
 export function catalogSongs(raw: unknown): CatalogSong[] {
@@ -344,6 +347,7 @@ export function catalogSongs(raw: unknown): CatalogSong[] {
         collectionName: typeof r.collectionName === "string" ? r.collectionName : "",
         artworkUrl100: typeof r.artworkUrl100 === "string" ? r.artworkUrl100 : null,
         trackTimeMillis: typeof r.trackTimeMillis === "number" ? r.trackTimeMillis : null,
+        releaseDate: typeof r.releaseDate === "string" ? r.releaseDate : null,
       }]
       : []
   );
@@ -610,8 +614,17 @@ export function uniqueSongs(catalog: CatalogSong[]): CatalogSong[] {
  * (and its cache) under the artist's full name instead of spending one search per keystroke.
  */
 export function canonicalQuery(query: string, catalog: CatalogSong[]): string {
+  return searchedArtist(query, catalog) ?? query;
+}
+
+/**
+ * The artist a search is for, when it names only an artist (in full or the start of the name):
+ * most of Apple's top results are by one artist whose name starts with the words typed. Null for a
+ * song search ("billie eilish bad guy") or when Apple's answer doesn't point at one artist.
+ */
+export function searchedArtist(query: string, catalog: CatalogSong[]): string | null {
   const q = plainKey(query);
-  if (!q) return query;
+  if (!q) return null;
   const counts = new Map<string, number>();
   for (const s of catalog.slice(0, 10)) {
     const a = plainKey(s.artistName);
@@ -619,11 +632,12 @@ export function canonicalQuery(query: string, catalog: CatalogSong[]): string {
   }
   let artist = "", n = 0;
   for (const [a, c] of counts) if (c > n) [artist, n] = [a, c];
-  if (n < 3 || artist === q) return query;
+  if (n < 3) return null;
+  if (artist === q) return artist;
   const words = q.split(" "), names = artist.split(" ");
   const prefix = artist.startsWith(q) ||
     (words.length <= names.length && words.every((w, i) => names[i].startsWith(w)));
-  return prefix ? artist : query;
+  return prefix ? artist : null;
 }
 
 /** "3:26" or "1:02:03" → seconds, or null. */
@@ -652,6 +666,8 @@ export function parseSiteSearch(raw: unknown): Candidate[] {
       if (!title || !channel) continue;
       const thumbs = v.thumbnail?.thumbnails;
       const thumb = Array.isArray(thumbs) && thumbs.length ? String(thumbs[thumbs.length - 1]?.url ?? "").split("?")[0] : "";
+      const viewText = String(v.viewCountText?.simpleText ?? (v.viewCountText?.runs ?? []).map((r: any) => r?.text ?? "").join(""));
+      const viewDigits = viewText.replace(/[^0-9]/g, "");
       const snippet = (v.detailedMetadataSnippets?.[0]?.snippetText?.runs ?? []).map((r: any) => r?.text ?? "").join("");
       out.push({
         videoId: id,
@@ -661,8 +677,62 @@ export function parseSiteSearch(raw: unknown): Candidate[] {
         thumbnailUrl: thumb || `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
         durationSeconds,
         publishedAt: null,
+        views: viewDigits ? Number(viewDigits) : null,
       });
     }
   }
   return out;
+}
+
+/** More words that mark another take of a song, for an artist's song list. */
+const OTHER_VERSION = /[\(\[-][^\)\]]*\b(piano|stripped|demo|reprise|a cappella|version|mix|edit)\b/i;
+
+/**
+ * An artist's songs, most relevant first: a mix of popularity (Apple's own order for the artist)
+ * and how recent the song is. One entry per song; remixes, live takes, sped-up and other versions
+ * are left out.
+ */
+export function artistSongOrder(catalog: CatalogSong[], now = Date.now()): CatalogSong[] {
+  const songs = uniqueSongs(catalog.filter((s) => !LIVE_OR_EDIT.test(s.trackName) && !OTHER_VERSION.test(s.trackName)));
+  const n = Math.max(1, songs.length);
+  return songs
+    .map((s, i) => {
+      const popular = 1 - i / n;
+      const released = s.releaseDate ? Date.parse(s.releaseDate) : NaN;
+      const years = Number.isFinite(released) ? Math.max(0, (now - released) / 31_557_600_000) : 10;
+      const recent = Math.max(0, 1 - years / 15);
+      return { s, score: popular * 0.75 + recent * 0.25, i };
+    })
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .map((x) => x.s);
+}
+
+/**
+ * Puts an artist's songs in order of relevance: all-time popularity (YouTube views, which favour
+ * the big hits of any year), today's popularity (Apple's order) and how recent the song is.
+ * `appleIndex` is the song's place in Apple's list for the artist.
+ */
+export function rankArtistSongs<T>(
+  items: T[],
+  facts: (item: T) => { appleIndex: number; releaseDate?: string | null; views?: number | null },
+  now = Date.now(),
+): T[] {
+  const all = items.map((item, i) => ({ item, i, f: facts(item) }));
+  const logs = all.map((x) => (x.f.views && x.f.views > 0 ? Math.log10(x.f.views) : null)).filter((x): x is number => x !== null).sort((a, b) => a - b);
+  const top = logs.length ? logs[logs.length - 1] : 1;
+  const low = logs.length ? logs[0] : 0;
+  const median = logs.length ? logs[Math.floor(logs.length / 2)] : 0;
+  const maxIndex = Math.max(1, ...all.map((x) => x.f.appleIndex));
+  return all
+    .map((x) => {
+      const lv = x.f.views && x.f.views > 0 ? Math.log10(x.f.views) : median;
+      const viewed = top > low ? (lv - low) / (top - low) : 0.5;
+      const popular = 1 - x.f.appleIndex / maxIndex;
+      const released = x.f.releaseDate ? Date.parse(x.f.releaseDate) : NaN;
+      const years = Number.isFinite(released) ? Math.max(0, (now - released) / 31_557_600_000) : 10;
+      const recent = Math.max(0, 1 - years / 15);
+      return { ...x, score: viewed * 0.6 + popular * 0.25 + recent * 0.15 };
+    })
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .map((x) => x.item);
 }

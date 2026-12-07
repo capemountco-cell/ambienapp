@@ -3,6 +3,9 @@ import {
   parseClock,
   parseSiteSearch,
   canonicalQuery,
+  searchedArtist,
+  artistSongOrder,
+  rankArtistSongs,
   songKey,
   uniqueSongs,
   keepVerified,
@@ -326,8 +329,43 @@ Deno.test("parseSiteSearch keeps plain videos with a length from a youtube.com s
   ] } } } } };
   const out = parseSiteSearch(raw);
   assertEquals(out.length, 1);
-  assertEquals(out[0], { videoId: "DyDfgMOUjCI", title: "Billie Eilish - bad guy", channel: "Billie Eilish", description: "", thumbnailUrl: "https://i.ytimg.com/vi/x/hq720.jpg", durationSeconds: 206, publishedAt: null });
+  assertEquals(out[0], { videoId: "DyDfgMOUjCI", title: "Billie Eilish - bad guy", channel: "Billie Eilish", description: "", thumbnailUrl: "https://i.ytimg.com/vi/x/hq720.jpg", durationSeconds: 206, publishedAt: null, views: null });
   assertEquals(parseSiteSearch({}), []);
   assertEquals(parseClock("1:02:03"), 3723);
   assertEquals(parseClock("LIVE"), null);
+});
+
+Deno.test("searchedArtist names the artist for a full or partial artist name only", () => {
+  const s = (trackName: string, artistName: string) => ({ trackName, artistName, collectionName: "", artworkUrl100: null, trackTimeMillis: null });
+  const jb = [s("Hold On", "Justin Bieber"), s("Peaches", "Justin Bieber"), s("Sorry", "Justin Bieber"), s("Baby", "Justin Bieber")];
+  assertEquals(searchedArtist("Justin Bieber", jb), "justin bieber");
+  assertEquals(searchedArtist("justin bi", jb), "justin bieber");
+  assertEquals(searchedArtist("justin bieber peaches", jb), null);
+});
+
+Deno.test("artistSongOrder mixes popularity with how recent a song is, without versions or repeats", () => {
+  const s = (trackName: string, releaseDate: string) => ({ trackName, artistName: "Justin Bieber", collectionName: "", artworkUrl100: null, trackTimeMillis: null, releaseDate });
+  const now = Date.parse("2026-12-07T00:00:00Z");
+  const order = artistSongOrder([
+    s("Baby", "2010-01-01T00:00:00Z"), // most popular, old
+    s("Sorry", "2015-10-22T00:00:00Z"),
+    s("Sorry (Live)", "2016-01-01T00:00:00Z"),
+    s("Sorry", "2015-11-13T00:00:00Z"), // same song on the album
+    s("Old Deep Cut", "2009-01-01T00:00:00Z"),
+    s("YUKON", "2026-07-11T00:00:00Z"), // new, less popular
+    s("YUKON (Piano)", "2026-08-01T00:00:00Z"),
+    s("Sorry - Radio Edit", "2016-01-01T00:00:00Z"),
+  ], now).map((x) => x.trackName);
+  assertEquals(order, ["Baby", "Sorry", "YUKON", "Old Deep Cut"]); // the new song passes the older, more popular deep cut
+});
+
+Deno.test("rankArtistSongs lifts all-time hits and new songs over old deep cuts", () => {
+  const now = Date.parse("2026-12-07T00:00:00Z");
+  const songs = [
+    { t: "Ghost", appleIndex: 0, releaseDate: "2021-03-19", views: 400_000_000 },
+    { t: "Old Deep Cut", appleIndex: 1, releaseDate: "2010-01-01", views: 2_000_000 },
+    { t: "Baby", appleIndex: 2, releaseDate: "2010-01-01", views: 3_000_000_000 },
+    { t: "YUKON", appleIndex: 3, releaseDate: "2026-07-11", views: 80_000_000 },
+  ];
+  assertEquals(rankArtistSongs(songs, (s) => s, now).map((s) => s.t), ["Ghost", "Baby", "YUKON", "Old Deep Cut"]);
 });
