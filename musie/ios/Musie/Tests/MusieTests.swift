@@ -500,11 +500,17 @@ final class AppModelTests: XCTestCase {
         for _ in 0..<50 where model.newPlaylistId == nil { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(model.newPlaylistId, "g1")
         XCTAssertEqual(model.playlistDetails["g1"]?.items.count, 1, "Its songs are kept for the Cover Flow")
+        XCTAssertEqual(model.screen, .nowPlaying, "A new playlist starts playing straight away")
         model.menu()
         XCTAssertEqual(model.screen, .playlists)
         XCTAssertEqual(model.selection, AppModel.playlistActions, "Back on Playlists, the new one is in the middle")
         XCTAssertEqual(model.centredPlaylist?.id, "g1")
         XCTAssertEqual(model.rows(for: .playlists)[model.selection].subtitle, "Just made · 1 songs")
+        // The centre button on a playlist cover plays it: no song list screen in between.
+        model.activate(model.selection)
+        XCTAssertEqual(model.screen, .nowPlaying)
+        XCTAssertEqual(model.player.queue.playlist, "Mix")
+        XCTAssertEqual(model.player.queue.currentIndex, 0)
     }
 
     func testHoldingCentreDeletesThePlaylistWithUndo() async throws {

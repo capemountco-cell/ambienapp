@@ -606,7 +606,7 @@ final class AppModel: ObservableObject {
                 Row(id: "auto", title: "Auto Playlist from My Likes", subtitle: "Musie builds one from what you love", trailing: .chevron) { [weak self] in self?.generateMix(mood: nil) },
             ]
             rows += playlists.map { p in
-                Row(id: p.id, title: p.name, subtitle: p.id == newPlaylistId ? "Just made · \(p.trackCount) songs" : "\(p.trackCount) songs\(p.isGenerated ? " · AI playlist" : "")", trailing: .chevron) { [weak self] in self?.openPlaylist(p.id) }
+                Row(id: p.id, title: p.name, subtitle: p.id == newPlaylistId ? "Just made · \(p.trackCount) songs" : "\(p.trackCount) songs\(p.isGenerated ? " · AI playlist" : "")", trailing: .chevron) { [weak self] in self?.playPlaylist(p.id) }
             }
             return rows
 
@@ -1040,7 +1040,8 @@ final class AppModel: ObservableObject {
             if case .mixes = screen { menu() }
             // Back on Playlists, the new one is the cover in the middle.
             if let i = stack.lastIndex(of: .playlists) { selections[i] = Self.playlistActions }
-            push(.playlist(mix))
+            // No song list screen in between: the new playlist starts playing.
+            startPlaylist(mix)
         }
     }
 
@@ -1140,17 +1141,27 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func openPlaylist(_ id: String) {
+    /// The centre button on a playlist cover: play it from the first song, straight to Now Playing.
+    func playPlaylist(_ id: String) {
         if let known = playlistDetails[id] {
-            push(.playlist(known))
+            startPlaylist(known)
             return
         }
-        perform("Opening playlist…") { [self] in
+        perform("Starting playlist…") { [self] in
             let detail = try await api.playlist(id: id)
             playlistDetails[id] = detail
-            push(.playlist(detail))
+            startPlaylist(detail)
         }
     }
+
+    private func startPlaylist(_ p: PlaylistDetail) {
+        guard !p.items.isEmpty else {
+            toast = "“\(p.name)” has no songs"
+            return
+        }
+        play(p.items, at: 0, mode: .sequential, query: nil, playlist: p.name)
+    }
+
 
     private func deletePlaylist(_ p: PlaylistDetail) {
         guard pendingDelete == p.id else {
