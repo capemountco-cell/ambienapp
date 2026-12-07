@@ -459,3 +459,123 @@ export const MIN_OFFICIAL_SCORE = 60;
 export function bigArtwork(url: string | null): string | null {
   return url ? url.replace(/\/\d+x\d+bb\./, "/600x600bb.") : null;
 }
+
+// ---------- "Inspired by": a playlist curated from the song that's playing ----------
+
+export type InspiredSong = { title: string; artist: string; year: number | null; album: string | null; artworkUrl: string | null };
+export type InspiredPlaylist = { seed: { title: string; artist: string }; name: string; brief: string; songs: InspiredSong[] };
+
+export const INSPIRED_PROMPT = `You are a music curator who builds playlists inspired by one song.
+
+First write the brief: one prompt, in exactly this style and length, for the song you are given (pick its real genre, era, themes, sound and peers):
+"Create a pop playlist inspired by NSYNC's "Bye Bye Bye" — focus on early 2000s high-energy pop with breakup themes, danceable beats, and iconic boy/girl group energy. Include artists like Backstreet Boys, Britney Spears, Destiny's Child, Christina Aguilera, and Justin Timberlake. Prioritize empowering, catchy songs that were hits between 1999 and 2005."
+
+Then follow your brief exactly and pick 20 songs:
+- Real, released songs only, with their official title and the main credited artist as streaming services list them. Never invent a song.
+- Studio versions: no live (en vivo), remix, sped up, cover or karaoke versions.
+- Not the song you were given. At most one more song by its artist, and at most two songs by any one artist.
+- Mostly well-known hits that match the brief, plus a few deeper cuts that fit the same sound.
+- Keep the songs' language and region close to the given song's (a corrido playlist stays regional Mexican, K-pop stays K-pop).
+- Order them so the playlist flows, starting with the closest match.
+Also give the playlist a short name (2-5 words, no quotes, no song title).`;
+
+export const INSPIRED_SCHEMA = {
+  name: "inspired_playlist",
+  strict: true,
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["brief", "name", "songs"],
+    properties: {
+      brief: { type: "string" },
+      name: { type: "string" },
+      songs: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["title", "artist", "year"],
+          properties: { title: { type: "string" }, artist: { type: "string" }, year: { type: "integer" } },
+        },
+      },
+    },
+  },
+};
+
+/** Cleans the AI's playlist: drops the seed song, blanks and repeats, keeps at most two per artist and 20 in all. */
+export function sanitizeInspired(raw: unknown, seed: { title: string; artist: string }): InspiredPlaylist {
+  const r = (raw ?? {}) as { brief?: unknown; name?: unknown; songs?: unknown };
+  const seedKey = plainWords(seed.title).join(" ");
+  const seen = new Set<string>();
+  const perArtist = new Map<string, number>();
+  const songs: InspiredSong[] = [];
+  for (const s of Array.isArray(r.songs) ? r.songs : []) {
+    const title = cleanText((s as any)?.title, 100).replace(/^["“]|["”]$/g, "");
+    const artist = cleanText((s as any)?.artist, 80);
+    if (!title || !artist) continue;
+    const titleKey = plainWords(title).join(" ");
+    if (!titleKey || (titleKey === seedKey && overlap(seed.artist, artist) >= 0.5)) continue;
+    const key = `${titleKey}|${plainWords(artist).join(" ")}`;
+    if (seen.has(key)) continue;
+    const artistKey = plainWords(artist).join(" ");
+    if ((perArtist.get(artistKey) ?? 0) >= 2) continue;
+    seen.add(key);
+    perArtist.set(artistKey, (perArtist.get(artistKey) ?? 0) + 1);
+    const year = Number((s as any)?.year);
+    songs.push({ title, artist, year: Number.isInteger(year) && year > 1900 && year < 2100 ? year : null, album: null, artworkUrl: null });
+    if (songs.length >= 20) break;
+  }
+  const name = cleanText(r.name, 40).replace(/^["“]|["”]$/g, "") || `Inspired by ${seed.title}`;
+  return { seed, name, brief: cleanText(r.brief, 500), songs };
+}
+
+/**
+ * A video a label posted for the song that was asked for ("Junior H - Culpable [Official Video]" on
+ * Rancho Humilde): official title, the asked-for artist in the title, the asked-for song.
+ */
+export function labelRelease(c: Candidate, wanted: { title: string; artist: string }): Release | null {
+  if (!OFFICIAL_TITLE.test(c.title) || !isSongLength(c.durationSeconds)) return null;
+  const { song, artist } = guessSongArtist(c.title, c.channel);
+  if (overlap(wanted.artist, artist) < 0.5 && overlap(artist, wanted.artist) < 0.5) return null;
+  if (Math.max(overlap(wanted.title, song), overlap(song, wanted.title)) < 0.6) return null;
+  return { song: wanted.title, artist: wanted.artist };
+}
+
+const LIVE_OR_EDIT = /\b(remix|live|en vivo|ao vivo|en directo|acoustic|ac[uú]stic[oa]|instrumental|sped up|slowed|karaoke)\b/i;
+
+/**
+ * The playlist to show: songs Apple's catalog confirmed (the AI sometimes invents a song or credits
+ * the wrong artist), up to 15. If too few were confirmed, unconfirmed ones fill in after them.
+ */
+export function keepVerified<T>(songs: T[], verified: boolean[], max = 15, enough = 8): T[] {
+  const yes = songs.filter((_, i) => verified[i]);
+  if (yes.length >= enough) return yes.slice(0, max);
+  return [...yes, ...songs.filter((_, i) => !verified[i])].slice(0, max);
+}
+
+/** Words every other band name has ("Grupo", "Banda", "Los"), which say nothing about who it is. */
+const GENERIC_ARTIST_WORDS = new Set(["grupo", "banda", "los", "las", "la", "el", "the", "de", "del", "y", "and", "band", "conjunto", "sus", "feat", "ft", "with", "x"]);
+
+/** Share of `wanted`'s distinctive artist words that appear in `candidate`. */
+export function artistOverlap(wanted: string, candidate: string): number {
+  const w = new Set(plainWords(wanted).filter((x) => !GENERIC_ARTIST_WORDS.has(x)));
+  if (w.size === 0) return overlap(wanted, candidate);
+  const c = new Set(plainWords(candidate));
+  let hit = 0;
+  for (const x of w) if (c.has(x)) hit++;
+  return hit / w.size;
+}
+
+/** Apple's best entry for a song the AI named: the same title and artist, original versions first. */
+export function catalogMatch(song: { title: string; artist: string }, catalog: CatalogSong[]): CatalogSong | null {
+  let best: { s: CatalogSong; fit: number } | null = null;
+  for (const s of catalog) {
+    const titleFit = Math.max(overlap(song.title, s.trackName), overlap(s.trackName, song.title));
+    const artistFit = Math.max(artistOverlap(song.artist, s.artistName), artistOverlap(s.artistName, song.artist));
+    if (titleFit < 0.6 || artistFit < 0.5) continue;
+    const versioned = LIVE_OR_EDIT.test(s.trackName) && !LIVE_OR_EDIT.test(song.title);
+    const fit = titleFit + artistFit - (versioned ? 1 : 0);
+    if (!best || fit > best.fit) best = { s, fit };
+  }
+  return best && best.fit >= 1.1 ? best.s : null;
+}

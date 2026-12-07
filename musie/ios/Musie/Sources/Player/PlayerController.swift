@@ -108,6 +108,16 @@ final class PlayerController: NSObject, ObservableObject {
         startCurrent(autoplay: true)
     }
 
+    /// Adds songs to the end of the queue. If the queue had already run out, the first new one starts.
+    func append(_ picks: [Pick]) {
+        guard !picks.isEmpty, current != nil else { return }
+        var q = queue
+        let added = q.append(picks)
+        queue = q
+        onQueueChange?(q)
+        if added > 0, state == .ended { advance(userInitiated: false) }
+    }
+
     /// Brings back the queue saved at the last launch, cued but not playing.
     func restore(_ saved: PlayQueue) {
         guard saved.current != nil else { return }

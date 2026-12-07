@@ -471,10 +471,14 @@ struct NowPlayingDetail: View {
                     Text("Scroll the wheel to scrub · centre for song info")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.rowSubtext)
+                    InspiredSection(inspired: model.inspired)
+                        .padding(.top, 6)
                 }
                 .padding(12)
             }
             .scrollIndicators(.hidden)
+            .onAppear { model.inspired.visible = true }
+            .onDisappear { model.inspired.visible = false }
         } else {
             VStack(spacing: 6) {
                 Image(systemName: "music.note")
@@ -487,6 +491,137 @@ struct NowPlayingDetail: View {
             .foregroundStyle(Theme.rowSubtext)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+/// "Inspired by": a playlist the AI curates from the song that's playing, with Apple's covers.
+/// Tap a song to play it; the songs after it follow.
+struct InspiredSection: View {
+    @ObservedObject var inspired: InspiredModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11, weight: .bold))
+                Text(inspired.playlist.map { "INSPIRED BY “\($0.seed.title.uppercased())”" } ?? "INSPIRED BY THIS SONG")
+                    .font(.system(size: 10, weight: .heavy))
+                    .tracking(0.6)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Theme.selectionBottom)
+
+            if let list = inspired.playlist, !list.songs.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(list.name)
+                        .font(.system(size: 17, weight: .heavy))
+                        .foregroundStyle(Theme.rowText)
+                    if !list.brief.isEmpty {
+                        Text(list.brief)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.rowSubtext)
+                            .lineLimit(4)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Text("\(list.songs.count) songs · curated by AI")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.rowSubtext)
+                }
+                if let failed = inspired.failed {
+                    Text(failed).font(.system(size: 11)).foregroundStyle(.red)
+                }
+                VStack(spacing: 0) {
+                    ForEach(Array(list.songs.enumerated()), id: \.element.id) { i, song in
+                        InspiredRow(
+                            number: i + 1,
+                            song: song,
+                            isPlaying: inspired.playingIndex == i,
+                            isStarting: inspired.starting == i,
+                            isUnavailable: inspired.unavailable.contains(i)
+                        ) {
+                            Haptics.select()
+                            inspired.play(at: i)
+                        }
+                        if i < list.songs.count - 1 {
+                            Divider().overlay(Theme.divider).padding(.leading, 52)
+                        }
+                    }
+                }
+            } else if inspired.loading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Curating a playlist from this song…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.rowSubtext)
+                }
+                ForEach(0..<5, id: \.self) { _ in
+                    HStack(spacing: 10) {
+                        RoundedRectangle(cornerRadius: 5).fill(Theme.divider).frame(width: 40, height: 40)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Capsule().fill(Theme.divider).frame(width: 130, height: 9)
+                            Capsule().fill(Theme.divider).frame(width: 80, height: 8)
+                        }
+                    }
+                    .redacted(reason: .placeholder)
+                }
+            } else if let failed = inspired.failed {
+                Text(failed).font(.system(size: 12)).foregroundStyle(Theme.rowSubtext)
+                Button("Try again") { inspired.refresh() }
+                    .font(.system(size: 12, weight: .semibold))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct InspiredRow: View {
+    let number: Int
+    let song: InspiredSong
+    let isPlaying: Bool
+    let isStarting: Bool
+    let isUnavailable: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                ZStack {
+                    AlbumCover(url: song.artworkUrl.flatMap(URL.init(string:)), size: 40, corner: 5)
+                    if isPlaying || isStarting {
+                        RoundedRectangle(cornerRadius: 5).fill(.black.opacity(0.45))
+                        if isStarting {
+                            ProgressView().tint(.white).controlSize(.small)
+                        } else {
+                            Image(systemName: "speaker.wave.2.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                }
+                .frame(width: 40, height: 40)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(song.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isPlaying ? Theme.selectionBottom : Theme.rowText)
+                        .lineLimit(1)
+                    Text([song.artist, song.year.map(String.init)].compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.rowSubtext)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Text(isUnavailable ? "No video" : "\(number)")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(Theme.rowSubtext)
+            }
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+            .opacity(isUnavailable ? 0.45 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(isUnavailable)
+        .accessibilityLabel("\(song.title) by \(song.artist)")
+        .accessibilityHint("Plays this song, then the rest of the playlist")
     }
 }
 

@@ -62,6 +62,42 @@ struct PlaylistDetail: Codable, Hashable, Identifiable {
     }
 }
 
+/// One song in an "Inspired by" playlist: named by the AI, checked against Apple's catalog (cover
+/// included). It has no YouTube video until it's played.
+struct InspiredSong: Codable, Hashable, Identifiable {
+    let title: String
+    let artist: String
+    let year: Int?
+    let album: String?
+    let artworkUrl: String?
+
+    var id: String { "\(title)|\(artist)".lowercased() }
+}
+
+/// A playlist the AI curated from the song that's playing: the brief it wrote, then the songs.
+struct InspiredPlaylist: Codable, Hashable {
+    struct Seed: Codable, Hashable {
+        let title: String
+        let artist: String
+    }
+
+    let seed: Seed
+    let name: String
+    let brief: String
+    let songs: [InspiredSong]
+}
+
+/// The YouTube videos found for some inspired songs, and the songs YouTube had no official video for.
+struct InspiredPlay: Codable, Hashable {
+    struct Song: Codable, Hashable {
+        let title: String
+        let artist: String
+    }
+
+    let picks: [Pick]
+    let missing: [Song]
+}
+
 struct HistoryItem: Codable, Hashable {
     let playedAt: String
     let track: Track

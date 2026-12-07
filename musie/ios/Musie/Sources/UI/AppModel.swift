@@ -86,6 +86,8 @@ final class AppModel: ObservableObject {
 
     let api: MusieAPI
     let player: PlayerController
+    /// The AI playlist curated from the song that's playing, shown under Now Playing.
+    let inspired: InspiredModel
     let settings: Settings
     private let store: LocalStore
 
@@ -104,7 +106,9 @@ final class AppModel: ObservableObject {
         self.api = api
         self.settings = settings
         self.store = store
-        self.player = PlayerController(api: api, settings: settings)
+        let player = PlayerController(api: api, settings: settings)
+        self.player = player
+        self.inspired = InspiredModel(api: api, player: player)
         local = store.load()
         playlists = local.playlists
         player.onQueueChange = { [weak self] queue in
