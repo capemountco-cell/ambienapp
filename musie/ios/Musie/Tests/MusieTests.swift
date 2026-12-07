@@ -697,7 +697,7 @@ final class InspiredContinueTests: XCTestCase {
 
 @MainActor
 final class LikedSongsTests: XCTestCase {
-    func testTappingTheHeartUnlikesButKeepsTheRowForUndo() async {
+    func testUnlikedSongFadesOutUnlessLikedAgainInTime() async {
         let api = FakeAPI()
         let settings = Settings(defaults: UserDefaults(suiteName: "musie-like-\(UUID().uuidString)")!)
         Haptics.enabled = false
@@ -710,10 +710,11 @@ final class LikedSongsTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(model.rows(for: .liked).count, 2)
 
+        model.unlikeFadeDelay = .milliseconds(300)
         model.rows(for: .liked).first { $0.id == a.id }?.trailingAction?()
         XCTAssertFalse(model.likedIds.contains(a.id), "Unliked")
         let rows = model.rows(for: .liked)
-        XCTAssertEqual(rows.count, 2, "The row stays until the screen is opened again")
+        XCTAssertEqual(rows.count, 2, "The row stays a moment, so a second tap can undo it")
         XCTAssertEqual(rows.first { $0.id == a.id }?.trailing, .heartOutline)
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(api.liked.last?.0, false, "The server hears about it")
@@ -722,8 +723,16 @@ final class LikedSongsTests: XCTestCase {
         XCTAssertTrue(model.likedIds.contains(a.id), "A second tap likes it again")
         XCTAssertEqual(model.rows(for: .liked).first { $0.id == a.id }?.trailing, .heart)
 
-        // Unlike, then reopen: gone.
+        // Re-liked in time: it stays after the fade delay.
+        try? await Task.sleep(for: .milliseconds(450))
+        XCTAssertEqual(model.rows(for: .liked).count, 2)
+
+        // Unlike and leave it: it fades out of the list.
         model.rows(for: .liked).first { $0.id == b.id }?.trailingAction?()
+        try? await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(model.rows(for: .liked).map(\.id), [a.id], "Gone once the fade delay passes")
+
+        // And it stays gone after reopening.
         api.likeItems = model.likes
         model.menu()
         model.openLiked()

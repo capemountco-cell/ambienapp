@@ -652,6 +652,22 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// How long an unliked song stays in Liked Songs (heart empty, row dimmed, a tap brings it back)
+    /// before it fades away.
+    var unlikeFadeDelay: Duration = .milliseconds(1200)
+
+    private func fadeOutUnliked(_ id: String) {
+        Task { [weak self] in
+            guard let delay = self?.unlikeFadeDelay else { return }
+            try? await Task.sleep(for: delay)
+            guard let self, !self.likedIds.contains(id) else { return }
+            withAnimation(.easeOut(duration: 0.35)) {
+                self.likedList.removeAll { $0.track.videoId == id }
+                self.clampSelection()
+            }
+        }
+    }
+
     func toggleLike(_ pick: Pick) {
         let liked = !likedIds.contains(pick.id)
         if liked {
@@ -663,6 +679,7 @@ final class AppModel: ObservableObject {
         }
         persist()
         toast = liked ? "Added to Liked Songs" : "Removed from Liked Songs"
+        if !liked, likedList.contains(where: { $0.track.videoId == pick.id }) { fadeOutUnliked(pick.id) }
         Task {
             do {
                 try await api.setLiked(liked, videoId: pick.id)
