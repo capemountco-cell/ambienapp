@@ -6,25 +6,40 @@ import WebKit
 struct DeviceScreen: View {
     @ObservedObject var model: AppModel
     @ObservedObject var player: PlayerController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Changes whenever another screen comes up.
+    private var screenKey: String { "\(model.stack.count)|\(model.screen.title)" }
 
     var body: some View {
         VStack(spacing: 0) {
-            if let pick = player.current, model.screen != .nowPlaying {
-                // In the menus the song keeps playing; the title bar carries it so the list gets the screen.
-                NowPlayingBar(pick: pick, player: player, showVideo: model.settings.showVideo) { model.showNowPlaying() }
-            } else {
-                TitleBar(title: model.screen.title, isHome: model.screen == .main, state: player.state, hasTrack: player.current != nil)
+            ZStack {
+                if let pick = player.current, model.screen != .nowPlaying {
+                    // In the menus the song keeps playing; the title bar carries it so the list gets the screen.
+                    NowPlayingBar(pick: pick, player: player, showVideo: model.settings.showVideo) { model.showNowPlaying() }
+                        .transition(.opacity)
+                } else {
+                    TitleBar(title: model.screen.title, isHome: model.screen == .main, state: player.state, hasTrack: player.current != nil)
+                        .transition(.opacity)
+                }
             }
+            // The live video can only sit in one place at a time, so with video on the bar swaps at once.
+            .animation(model.settings.showVideo ? nil : Theme.screenFade, value: model.screen == .nowPlaying)
             if player.current != nil, model.screen == .nowPlaying, model.settings.showVideo {
                 PlayerDock(player: player) { model.player.stop() }
             }
             ZStack {
+                // Every screen change cross-fades, like the colours do: Cover Flow into Now Playing,
+                // a menu into the next one, and back again.
                 content
+                    .id(screenKey)
+                    .transition(.opacity)
                 if let busy = model.busy {
                     BusyOverlay(message: busy)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(reduceMotion ? nil : Theme.screenFade, value: screenKey)
             .overlay(alignment: .bottom) { ToastView(model: model, player: player) }
         }
         .background(alignment: .topLeading) {
