@@ -563,6 +563,28 @@ final class InspiredTests: XCTestCase {
         XCTAssertEqual(api.inspiredCalls.last?.title, "Song bbbbbbbbbbb")
     }
 
+    func testASongPlayedAgainUsesTheListSavedOnTheDevice() async {
+        let (model, api) = makeModel()
+        model.inspired.visible = true
+        api.nextInspired = playlist(["Larger Than Life", "Say My Name"])
+        model.play([makePick("aaaaaaaaaaa", score: nil)], at: 0, mode: .sequential, query: nil)
+        await eventually { model.inspired.playlist?.songs.first?.title == "Larger Than Life" }
+        XCTAssertEqual(api.inspiredCalls.count, 1)
+
+        // Another song: the old list goes at once, and a new one comes for it.
+        api.nextInspired = playlist(["Genie in a Bottle"], seed: "Other")
+        model.play([makePick("bbbbbbbbbbb", score: nil)], at: 0, mode: .sequential, query: nil)
+        XCTAssertNotEqual(model.inspired.playlist?.songs.first?.title, "Larger Than Life", "No stale list under the new song")
+        await eventually { model.inspired.playlist?.songs.first?.title == "Genie in a Bottle" }
+        XCTAssertEqual(api.inspiredCalls.count, 2)
+
+        // The first song again: the same list, straight from the device.
+        model.play([makePick("aaaaaaaaaaa", score: nil)], at: 0, mode: .sequential, query: nil)
+        await eventually { model.inspired.playlist?.songs.first?.title == "Larger Than Life" }
+        XCTAssertEqual(model.inspired.playlist?.songs.map(\.title), ["Larger Than Life", "Say My Name"])
+        XCTAssertEqual(api.inspiredCalls.count, 2, "No new call for a song already seen")
+    }
+
     func testTappingASongPlaysItAndKeepsTheList() async {
         let (model, api) = makeModel()
         api.nextInspired = playlist(["One", "Two", "Three", "Four", "Five"])

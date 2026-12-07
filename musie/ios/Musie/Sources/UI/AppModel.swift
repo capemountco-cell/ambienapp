@@ -117,7 +117,7 @@ final class AppModel: ObservableObject {
         self.store = store
         let player = PlayerController(api: api, settings: settings)
         self.player = player
-        self.inspired = InspiredModel(api: api, player: player)
+        self.inspired = InspiredModel(api: api, player: player, cache: InspiredCache(url: store.inspiredCacheURL))
         local = store.load()
         playlists = local.playlists
         player.onQueueChange = { [weak self] queue in
