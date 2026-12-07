@@ -501,7 +501,7 @@ struct InspiredSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let list = inspired.playlist, !list.songs.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .center, spacing: 3) {
                     Text(list.name)
                         .font(.system(size: 17, weight: .heavy))
                         .foregroundStyle(Theme.rowText)
@@ -516,6 +516,8 @@ struct InspiredSection: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Theme.rowSubtext)
                 }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
                 if let failed = inspired.failed {
                     Text(failed).font(.system(size: 11)).foregroundStyle(.red)
                 }
