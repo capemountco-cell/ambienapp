@@ -108,7 +108,7 @@ struct TitleBar: View {
             Color.clear.frame(width: 28, height: 1)
         }
         .foregroundStyle(Theme.titleText)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 14)
         .frame(height: Theme.titleBarHeight)
         .background(LinearGradient(colors: [Theme.titleBarTop, Theme.titleBarBottom], startPoint: .top, endPoint: .bottom))
         .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.18)).frame(height: 0.5) }
@@ -134,7 +134,7 @@ struct NowPlayingBar: View {
                         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                         .allowsHitTesting(false)
                 } else {
-                    AlbumCover(url: player.album?.artworkURL ?? pick.track.thumbnailUrl.flatMap(URL.init(string:)), size: 28, corner: 4)
+                    AlbumCover(url: player.album?.artworkURL ?? pick.track.thumbnailUrl.flatMap(URL.init(string:)), size: 26, corner: 5)
                 }
                 MarqueeText(title: player.album?.title ?? pick.track.title, artist: player.album?.artist ?? AlbumMatch.cleanArtist(pick.track.channel))
                     .frame(maxWidth: .infinity)
@@ -143,7 +143,8 @@ struct NowPlayingBar: View {
                     .frame(width: 16)
             }
             .foregroundStyle(Theme.titleText)
-            .padding(.horizontal, 8)
+            // Clear of the screen's rounded corners.
+            .padding(.horizontal, 14)
             .frame(height: Theme.titleBarHeight + 8)
             .background(LinearGradient(colors: [Theme.titleBarTop, Theme.titleBarBottom], startPoint: .top, endPoint: .bottom))
             .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.18)).frame(height: 0.5) }
