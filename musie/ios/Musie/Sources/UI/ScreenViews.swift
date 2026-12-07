@@ -895,7 +895,8 @@ struct IdentifyHeader: View {
                     Text(song.artist).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.accentInk).lineLimit(1)
                     Text(song.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.rowText).lineLimit(2)
                 case let .failed(message):
-                    Text("No match").font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.rowText)
+                    Text(message == IdentifyError.noMatch.errorDescription ? "No match" : "Shazam unavailable")
+                        .font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.rowText)
                     Text(message).font(.system(size: 13)).foregroundStyle(Theme.rowSubtext).lineLimit(3)
                 case .idle:
                     Text("Identify Song").font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.rowText)
