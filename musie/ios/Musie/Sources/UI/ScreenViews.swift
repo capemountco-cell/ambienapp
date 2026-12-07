@@ -512,7 +512,7 @@ struct InspiredSection: View {
                             .lineLimit(4)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text("\(list.songs.count) songs · curated by AI")
+                    Text("\(list.songs.count) songs")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Theme.rowSubtext)
                 }
