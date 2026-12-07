@@ -637,3 +637,24 @@ final class AlbumPaletteTests: XCTestCase {
         XCTAssertNotEqual(p.secondary, p.tertiary)
     }
 }
+
+@MainActor
+final class InspiredContinueTests: XCTestCase {
+    func testWhenTheQueueEndsThePlaylistCarriesOn() async {
+        let api = FakeAPI()
+        let settings = Settings(defaults: UserDefaults(suiteName: "musie-cont-\(UUID().uuidString)")!)
+        Haptics.enabled = false
+        let model = AppModel(api: api, settings: settings, store: LocalStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("musie-cont-\(UUID().uuidString).json")))
+        model.inspired.albumWait = .zero
+        api.nextInspired = InspiredPlaylist(seed: .init(title: "Song aaaaaaaaaaa", artist: "Artist"), name: "Mix", brief: "", songs: [makeSong("One"), makeSong("Two")])
+        api.inspiredVideos = ["One": makePick("11111111111", score: nil), "Two": makePick("22222222222", score: nil)]
+        model.play([makePick("aaaaaaaaaaa", score: nil)], at: 0, mode: .sequential, query: nil)
+        model.inspired.visible = true
+        for _ in 0..<100 where model.inspired.playlist == nil { try? await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.inspired.nextSong?.title, "One", "Up next shows the playlist's first song")
+        model.player.next() // the queue had nothing after this song
+        for _ in 0..<100 where model.player.current?.id != "11111111111" { try? await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.player.current?.id, "11111111111")
+        XCTAssertEqual(model.inspired.nextSong?.title, "Two")
+    }
+}

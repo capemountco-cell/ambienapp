@@ -33,6 +33,8 @@ final class PlayerController: NSObject, ObservableObject {
     private var prefetchTask: Task<Void, Never>?
     /// Called whenever the queue changes, so the app can persist it.
     var onQueueChange: ((PlayQueue) -> Void)?
+    /// Called when the queue runs out; returns true if it started something else to play.
+    var onQueueEnd: (() -> Bool)?
 
     var current: Pick? { queue.current }
     var upNext: Pick? { queue.upNext(threshold: settings.autoplay ? settings.threshold : 0) }
@@ -253,6 +255,7 @@ final class PlayerController: NSObject, ObservableObject {
         case .refill:
             Task { await refillThenAdvance() }
         case .end:
+            if onQueueEnd?() == true { return }
             state = .ended
             notice = "That's the end of the queue."
         }

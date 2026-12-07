@@ -46,6 +46,26 @@ final class InspiredModel: ObservableObject {
                 self?.songChanged(pick, album: album)
             }
             .store(in: &bag)
+        // When the queue runs out, carry on with the AI playlist.
+        player.onQueueEnd = { [weak self] in self?.continueFromList() ?? false }
+    }
+
+    /// The playlist song that follows what's playing: the next one in the list when a song from it is
+    /// playing, otherwise its first song.
+    var nextIndex: Int? {
+        guard let list = playlist else { return nil }
+        var i = (playingIndex ?? -1) + 1
+        while i < list.songs.count, unavailable.contains(i) { i += 1 }
+        return i < list.songs.count ? i : nil
+    }
+
+    var nextSong: InspiredSong? { nextIndex.map { playlist!.songs[$0] } }
+
+    /// Plays the next playlist song. False when there is none.
+    func continueFromList() -> Bool {
+        guard let i = nextIndex, starting == nil else { return false }
+        play(at: i)
+        return true
     }
 
     /// The song and artist the playlist is built from: Apple's names when known, else YouTube's.

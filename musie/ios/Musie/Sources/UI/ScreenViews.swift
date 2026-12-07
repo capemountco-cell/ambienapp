@@ -458,6 +458,9 @@ struct NowPlayingDetail: View {
                         }
                     } else if player.isRefilling {
                         Text("Finding the next pick…").font(.system(size: 12)).foregroundStyle(Theme.rowSubtext)
+                    } else {
+                        // Nothing left in the queue: the AI playlist carries on.
+                        InspiredUpNext(inspired: model.inspired)
                     }
                     Text("Scroll the wheel to scrub · centre for song info")
                         .font(.system(size: 11))
@@ -558,6 +561,26 @@ struct InspiredSection: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// "Up next" when the queue is used up: the playlist song that will play.
+struct InspiredUpNext: View {
+    @ObservedObject var inspired: InspiredModel
+
+    var body: some View {
+        if let song = inspired.nextSong {
+            HStack(spacing: 6) {
+                Text("Up next")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Theme.rowSubtext)
+                Text(song.title)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.rowText)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+        }
     }
 }
 
