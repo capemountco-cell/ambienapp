@@ -44,6 +44,8 @@ enum Screen: Hashable {
 struct Row: Identifiable {
     enum Trailing: Equatable {
         case none, chevron, score(Int), text(String), heart
+        /// A song unliked from Liked Songs: still listed (tap the heart again to undo) until you leave.
+        case heartOutline
     }
 
     let id: String
@@ -52,6 +54,10 @@ struct Row: Identifiable {
     var trailing: Trailing = .none
     var isTextField = false
     var action: (() -> Void)? = nil
+    /// Tapping the trailing icon (the heart on Liked Songs) does this instead of the row's action.
+    var trailingAction: (() -> Void)? = nil
+    /// Offered on long-press, e.g. "Remove from Liked Songs".
+    var removeTitle: String? = nil
 }
 
 /// The whole app state behind the click-wheel UI: a stack of screens with one highlighted row each.
@@ -69,6 +75,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var local: LocalState
     @Published private(set) var playlists: [PlaylistSummary] = []
     @Published private(set) var likes: [LikeItem] = []
+    /// What the Liked Songs screen lists. Songs unliked there stay (with an empty heart) until the
+    /// screen is opened again, so a mistaken tap is undone with another tap.
+    @Published private(set) var likedList: [LikeItem] = []
     @Published private(set) var history: [HistoryItem] = []
     @Published private(set) var health: ServerHealth?
     @Published private(set) var pendingDelete: String?
@@ -404,14 +413,19 @@ final class AppModel: ObservableObject {
             return rows
 
         case .liked:
-            if likes.isEmpty {
+            if likedList.isEmpty {
                 return [Row(id: "empty", title: "No liked songs yet", subtitle: "Press the centre button on Now Playing to like a song")]
             }
-            let picks = likes.map { Pick(track: $0.track, scorecard: nil) }
+            let liked = likedIds
+            let picks = likedList.map { Pick(track: $0.track, scorecard: nil) }
             return picks.enumerated().map { i, p in
-                Row(id: p.id, title: p.track.title, subtitle: p.track.channel, trailing: .heart) { [weak self] in
+                let isLiked = liked.contains(p.id)
+                var row = Row(id: p.id, title: p.track.title, subtitle: p.track.channel, trailing: isLiked ? .heart : .heartOutline) { [weak self] in
                     self?.play(picks, at: i, mode: .sequential, query: nil)
                 }
+                row.trailingAction = { [weak self] in self?.toggleLike(p) }
+                row.removeTitle = isLiked ? "Remove from Liked Songs" : nil
+                return row
             }
 
         case .history:
@@ -605,11 +619,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func openLiked() {
+    func openLiked() {
+        likedList = likes
         push(.liked)
         Task {
             if let fetched = try? await api.likes() {
                 likes = fetched
+                likedList = fetched
                 local.likedIds = fetched.map(\.track.videoId)
                 persist()
             }
