@@ -372,8 +372,8 @@ final class AppModel: ObservableObject {
             return
         }
         if screen == .podcastEpisode {
-            podcast.cycleRate()
-            Haptics.press()
+            // As the centre button likes a song, it follows the show of the episode playing.
+            if let show = showPlaying { toggleFollow(show) }
             return
         }
         activate(selection)
@@ -1153,6 +1153,20 @@ final class AppModel: ObservableObject {
 
     func isFollowing(_ show: PodcastShow) -> Bool { followedShows.contains { $0.id == show.id } }
 
+    /// The show of the episode playing: its full entry when Musie has seen it in a list, else one
+    /// made from the episode.
+    var showPlaying: PodcastShow? {
+        guard let e = podcast.episode else { return nil }
+        let known = (followedShows + podcastTop + (podcastResults ?? [])).first { $0.id == e.showId }
+        return known ?? PodcastShow(id: e.showId, name: e.showName, artist: e.showName, artworkURL: e.artworkURL, genre: nil)
+    }
+
+    /// True when the show of the episode playing is in My Shows.
+    var followingShowPlaying: Bool {
+        guard let id = podcast.episode?.showId else { return false }
+        return followedShows.contains { $0.id == id }
+    }
+
     func toggleFollow(_ show: PodcastShow) {
         if isFollowing(show) {
             followedShows.removeAll { $0.id == show.id }
@@ -1207,7 +1221,7 @@ final class AppModel: ObservableObject {
 
         case .myShows:
             if followedShows.isEmpty {
-                return [Row(id: "pod-none", title: "No shows yet", subtitle: "Open a show and choose Follow")]
+                return [Row(id: "pod-none", title: "No shows yet", subtitle: "Press the centre button on an episode to follow")]
             }
             return followedShows.map { showRow($0) }
 

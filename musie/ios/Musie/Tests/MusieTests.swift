@@ -1105,6 +1105,21 @@ final class PodcastTests: XCTestCase {
         XCTAssertEqual(model.rows(for: .myShows).map(\.id), ["show-42"])
     }
 
+    func testCentreButtonFollowsTheShowPlaying() {
+        let (model, _, library) = makeModel()
+        let e = PodcastEpisode(id: 1, showId: 42, title: "Ep", showName: "Night Signal", audioURL: "https://cdn.example.com/1.mp3", artworkURL: nil, releaseDate: nil, duration: 600, summary: nil)
+        model.playEpisode(e)
+        XCTAssertEqual(model.screen, .podcastEpisode)
+        XCTAssertFalse(model.followingShowPlaying)
+        model.select()
+        XCTAssertTrue(model.followingShowPlaying)
+        XCTAssertEqual(library.followed.map(\.id), [42])
+        XCTAssertEqual(model.rows(for: .myShows).map(\.id), ["show-42"])
+        model.select()
+        XCTAssertFalse(model.followingShowPlaying)
+        XCTAssertTrue(library.followed.isEmpty)
+    }
+
     func testSearchPodcastsListsMatches() async {
         let (model, pods, _) = makeModel()
         model.push(.podcastSearch)

@@ -162,6 +162,29 @@ struct PodcastNowPlaying: View {
     private var accent: Color { ink?.accent ?? PodcastTheme.accent }
     private var soft: Color { ink?.subtext ?? PodcastTheme.soft }
 
+    /// Like the Liked bar on a song: shows whether the show is in My Shows. The centre button
+    /// follows or unfollows it.
+    private var followBar: some View {
+        let following = model.followingShowPlaying
+        return Button { if let show = model.showPlaying { model.toggleFollow(show) } } label: {
+            HStack {
+                Text(following ? "Following" : "Press center to follow")
+                    .font(.system(size: following ? 16 : 13, weight: following ? .bold : .medium))
+                    .foregroundStyle(following ? .white : soft)
+                Spacer()
+                Image(systemName: following ? "checkmark.circle.fill" : "plus.circle")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(accent)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
+            .background(RoundedRectangle(cornerRadius: 8).fill(following ? Color.black.opacity(0.55) : Color.white.opacity(0.06)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(following ? "Following. Unfollow this show" : "Follow this show")
+        .animation(.easeInOut(duration: 0.2), value: following)
+    }
+
     var body: some View {
         if let e = podcast.episode {
             ScrollView {
@@ -184,6 +207,7 @@ struct PodcastNowPlaying: View {
                         }
                         Spacer(minLength: 0)
                     }
+                    followBar
                     waveform
                     HStack {
                         Text(PodcastFormat.clock(podcast.elapsed))
