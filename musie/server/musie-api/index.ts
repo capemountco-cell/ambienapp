@@ -21,6 +21,8 @@ import {
   pickFromLikes,
   PICKS_SCHEMA,
   LIKES_PROMPT,
+  likedKeys,
+  isLiked,
   MOOD_LIKES_PROMPT,
   overlap,
   sanitizeInspired,
@@ -938,20 +940,39 @@ async function likedTracks(deviceId: string): Promise<LikedTrack[]> {
 }
 
 /**
- * "Auto Playlist from My Likes": made only of songs the listener liked, one per artist, picked and
- * put in a flowing order by the AI. Each is the very video they liked: no searching.
+ * "Auto Playlist from My Likes": NEW songs picked from the listener's taste, never one they liked,
+ * one per artist. The AI names them, Apple's catalog confirms each, and each is matched to its
+ * official video (cached for everyone).
  */
 async function playlistFromLikes(deviceId: string) {
   const likes = await likedTracks(deviceId);
   if (likes.length === 0) throw new HttpError(400, "Like a few songs first.");
   if (!aiLimiter.allow(deviceId)) throw new HttpError(429, "That's a lot of mixing. Try again in a bit.");
-  const raw = await openai(LIKES_PROMPT, { liked: likes.map((l, i) => ({ n: i, title: l.title, artist: l.artist })) }, PICKS_SCHEMA);
-  let chosen = pickFromLikes(raw, likes, 25);
-  // The AI's answer was unusable: one song per artist, newest likes first.
-  if (chosen.length === 0) chosen = pickFromLikes({ picks: likes.map((_, i) => i) }, likes, 25);
-  const r = raw as { name?: unknown; brief?: unknown };
-  const name = `Your Mix: ${cleanText(r?.name, 40) || "Liked Songs"}`.slice(0, 48);
-  const id = await createPlaylist(deviceId, name, "From your likes", cleanText(r?.brief, 300), true, chosen.map((c) => ({ videoId: c.videoId, scorecardId: null })));
+  const keys = likedKeys(likes);
+  const likedIds = new Set(likes.map((l) => l.videoId));
+  const raw = await openai(LIKES_PROMPT, { liked: likes.slice(0, 150).map((l) => ({ title: l.title, artist: l.artist })) }, INSPIRED_SCHEMA);
+  const list = sanitizeInspired(raw, { title: "", artist: "" }, 1, 30);
+  list.songs = list.songs.filter((s) => !isLiked(s, keys));
+  const checked = await verifyPlaylist(list);
+  // Apple's names can show a liked song the AI spelled differently: drop those too.
+  const songs = checked.songs.filter((s) => !isLiked(s, keys)).slice(0, 22);
+  const found = await mapLimited(songs, 6, (s) => resolveSong(s).catch(() => null));
+  const seen = new Set<string>();
+  const artists = new Set<string>();
+  const picks: Candidate[] = [];
+  found.forEach((c, i) => {
+    if (!c || likedIds.has(c.videoId) || seen.has(c.videoId) || isLiked({ title: c.title, artist: c.channel }, keys)) return;
+    const artist = plainKey(songs[i].artist);
+    if (artists.has(artist)) return;
+    seen.add(c.videoId);
+    artists.add(artist);
+    picks.push({ ...c, thumbnailUrl: songs[i].artworkUrl ?? c.thumbnailUrl });
+  });
+  if (picks.length === 0) throw new HttpError(502, "Couldn't build a mix right now. Try again.");
+  const top = picks.slice(0, 20);
+  await saveTracks(top);
+  const name = `Your Mix: ${checked.name || "New Finds"}`.slice(0, 48);
+  const id = await createPlaylist(deviceId, name, "From your likes", checked.brief, true, top.map((c) => ({ videoId: c.videoId, scorecardId: null })));
   return await playlistDetail(deviceId, id);
 }
 
