@@ -451,6 +451,15 @@ struct NowPlayingDetail: View {
         }
     }
 
+    private func coverBadge(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 24, height: 24)
+            .background(Circle().fill(.black.opacity(0.55)))
+            .padding(7)
+    }
+
     private var artworkURL: URL? {
         player.album?.artworkURL ?? player.current?.track.thumbnailUrl.flatMap(URL.init(string:))
     }
@@ -482,23 +491,27 @@ struct NowPlayingDetail: View {
                                         .strokeBorder(LinearGradient(colors: [palette.glow1, palette.glow2], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.5)
                                 )
                                 .overlay(alignment: .bottomTrailing) {
-                                    // Stays while the song is on repeat.
-                                    if player.repeatOne {
-                                        Image(systemName: "repeat.1")
-                                            .font(.system(size: 11, weight: .bold))
-                                            .foregroundStyle(.white)
-                                            .padding(6)
-                                            .background(Circle().fill(.black.opacity(0.55)))
-                                            .padding(7)
-                                            .transition(.scale.combined(with: .opacity))
+                                    // One badge in the corner: repeat while the song is on repeat,
+                                    // otherwise a heart if it's in Liked Songs. Repeat wins; the heart
+                                    // fades back once repeat is off.
+                                    let liked = player.current.map { model.likedIds.contains($0.id) } ?? false
+                                    ZStack {
+                                        if player.repeatOne {
+                                            coverBadge("repeat.1").transition(.scale.combined(with: .opacity))
+                                        } else if liked {
+                                            coverBadge("heart.fill").transition(.scale.combined(with: .opacity))
+                                        }
                                     }
+                                    .animation(.spring(response: 0.32, dampingFraction: 0.75), value: player.repeatOne)
+                                    .animation(.spring(response: 0.32, dampingFraction: 0.75), value: liked)
                                 }
                                 .overlay { RepeatFlash(flash: repeatFlash) }
                                 .shadow(color: palette.glow1.opacity(0.55), radius: 26, y: 8)
                                 .contentShape(Rectangle())
                                 .onTapGesture { tapCover() }
                                 .accessibilityAddTraits(.isButton)
-                                .accessibilityLabel(player.repeatOne ? "Album cover. Repeat is on" : "Album cover")
+                                .accessibilityLabel(player.repeatOne ? "Album cover. Repeat is on"
+                                    : (player.current.map { model.likedIds.contains($0.id) } ?? false) ? "Album cover. In Liked Songs" : "Album cover")
                                 .accessibilityHint("Tap to repeat this song, or to stop repeating")
                                 .padding(.bottom, 8)
                             Text(player.album?.title ?? pick.track.title)
