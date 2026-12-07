@@ -26,6 +26,12 @@ import {
   artistSongOrder,
   rankArtistSongs,
   baseSongKey,
+  type Mood,
+  moodById,
+  moodTaste,
+  type MoodSignal,
+  MOOD_PROMPT,
+  withoutSkipped,
   channelTake,
   isTake,
   hasSeveralTakes,
@@ -50,6 +56,7 @@ import {
   HttpError,
   mergeCandidates,
   MIN_SONG_SCORE,
+  fallbackSongs,
   moodFromLikes,
   parseIsoDuration,
   PLAN_PROMPT,
@@ -68,6 +75,7 @@ const sql = postgres(Deno.env.get("SUPABASE_DB_URL") ?? "", { prepare: false, ma
 const aiLimiter = new RateLimiter(40, 3_600_000);
 const registerLimiter = new RateLimiter(20, 3_600_000);
 const inspiredLimiter = new RateLimiter(60, 3_600_000);
+const feedbackLimiter = new RateLimiter(600, 3_600_000);
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -306,11 +314,20 @@ async function itunes(term: string, limit: number, country = "US", titlesOnly = 
   url.searchParams.set("country", country);
   if (titlesOnly) url.searchParams.set("attribute", "songTerm");
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(8_000) });
-    if (!res.ok) {
-      console.error("itunes error", res.status);
-      return [];
+    // Apple's search sometimes refuses or stalls for a moment: one more try before giving up.
+    let res: Response | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        res = await fetch(url, { signal: AbortSignal.timeout(attempt === 0 ? 6_000 : 8_000) });
+        if (res.ok) break;
+        console.error("itunes error", res.status);
+      } catch (e) {
+        console.error("itunes attempt failed", String(e));
+        res = null;
+      }
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
     }
+    if (!res?.ok) return [];
     const songs = catalogSongs(await res.json());
     await sql`insert into musie.search_cache (cache_key, payload) values (${key}, ${sql.json(songs)})
               on conflict (cache_key) do update set payload = excluded.payload, created_at = now()`;
@@ -445,6 +462,20 @@ async function songSearch(typed: string, token: string): Promise<Pick[]> {
     (k) => baseSongKey(k.o.release!.song, k.o.release!.artist),
     (k) => k.c.views,
   ).slice(0, 12);
+
+  // Nothing confirmed as an official release (Apple didn't answer, say): never come back empty,
+  // show the best matches YouTube found, named from their titles.
+  if (kept.length === 0) {
+    const fallback = fallbackSongs(query, candidates).map(({ c, score, reasons }) => {
+      const { song, artist } = guessSongArtist(c.title, c.channel);
+      return { c: { ...c, title: cleanText(song || c.title, 140), channel: cleanText(artist || c.channel, 80) }, score, reasons };
+    });
+    await saveTracks(fallback.map((f) => f.c));
+    return fallback.map(({ c, score, reasons }) => ({
+      track: { videoId: c.videoId, title: c.title, channel: c.channel, thumbnailUrl: c.thumbnailUrl, durationSeconds: c.durationSeconds },
+      scorecard: { id: `rel:${c.videoId}`, videoId: c.videoId, query: typed, score, reasons, tags: [], createdAt: now },
+    }));
+  }
 
   const releases = kept.map((k) => ({ c: asRelease(k.c, k.o), o: k.o }));
   await saveTracks(releases.map((r) => r.c));
@@ -715,7 +746,20 @@ async function inspired(deviceId: string, seed: { title: string; artist: string 
   const cached = await sql`select payload from musie.search_cache where cache_key = ${key} and created_at > now() - interval '7 days'`;
   if (cached.length > 0) return cached[0].payload as InspiredPlaylist;
   if (!inspiredLimiter.allow(deviceId)) throw new HttpError(429, "That's a lot of playlists. Try again in a bit.");
-  const playlist = sanitizeInspired(await openai(INSPIRED_PROMPT, { song: seed.title, artist: seed.artist }, INSPIRED_SCHEMA), seed);
+  const playlist = await verifyPlaylist(sanitizeInspired(await openai(INSPIRED_PROMPT, { song: seed.title, artist: seed.artist }, INSPIRED_SCHEMA), seed));
+  if (playlist.songs.length > 0) {
+    await sql`insert into musie.search_cache (cache_key, payload) values (${key}, ${sql.json(playlist)})
+              on conflict (cache_key) do update set payload = excluded.payload, created_at = now()`;
+  }
+  return playlist;
+}
+
+/**
+ * The AI's songs checked against Apple's catalog (the US one, then Mexico's for Latin music it
+ * lacks), which also gives each its cover and clean name. Songs Apple doesn't know may be made up,
+ * so they're dropped when enough checked songs remain.
+ */
+async function verifyPlaylist(playlist: InspiredPlaylist): Promise<InspiredPlaylist> {
   // Each song is checked against Apple's catalog (the US one, then Mexico's for Latin music it
   // lacks), which also gives its cover. Songs Apple doesn't know may be made up, so they're dropped
   // when enough checked songs remain.
@@ -734,11 +778,52 @@ async function inspired(deviceId: string, seed: { title: string; artist: string 
     return true;
   });
   playlist.songs = keepVerified(playlist.songs, verified);
-  if (playlist.songs.length > 0) {
-    await sql`insert into musie.search_cache (cache_key, payload) values (${key}, ${sql.json(playlist)})
+  return playlist;
+}
+
+// ---------- Mood playlists ----------
+
+/** How many plays in a mood before its playlist is curated again with what they taught. */
+const MOOD_STEP = 3;
+
+/**
+ * A playlist for a mood, curated by the AI with its own prompt and checked against Apple's catalog
+ * like "Inspired by". Until a listener has played anything in the mood everyone shares one list
+ * (cached a week); after that each list is theirs, shaped by what they finished, liked and skipped,
+ * and curated again every few plays. `fresh` asks for a new list now.
+ */
+async function moodPlaylist(deviceId: string, mood: Mood, fresh: boolean): Promise<InspiredPlaylist & { tunedBy: number }> {
+  const rows = await sql`select title, artist, signal from musie.mood_feedback
+                         where device_id = ${deviceId} and mood = ${mood.id} order by created_at desc limit 80`;
+  const plays = rows.length;
+  const step = Math.floor(plays / MOOD_STEP);
+  const personal = plays > 0 || fresh;
+  const key = personal ? `mood:v1:${deviceId}:${mood.id}:${step}${fresh ? `:${Date.now()}` : ""}` : `mood:v1:${mood.id}`;
+  if (!fresh) {
+    const cached = await sql`select payload from musie.search_cache where cache_key = ${key} and created_at > now() - interval '7 days'`;
+    if (cached.length > 0) return { ...(cached[0].payload as InspiredPlaylist), tunedBy: plays };
+  }
+  if (!inspiredLimiter.allow(deviceId)) throw new HttpError(429, "That's a lot of playlists. Try again in a bit.");
+  const taste = moodTaste(rows as unknown as MoodSignal[]);
+  const seed = { title: mood.name, artist: "Musie" };
+  const raw = await openai(MOOD_PROMPT, {
+    mood: mood.name,
+    sound: mood.sound,
+    loved: taste.loved,
+    skipped: taste.skipped,
+    heard: taste.heard,
+    ...(fresh ? { note: "The listener asked for fresh picks: choose songs not on the heard list." } : {}),
+  }, INSPIRED_SCHEMA);
+  const playlist = sanitizeInspired(raw, seed);
+  playlist.songs = withoutSkipped(playlist.songs, taste.skipped);
+  const checked = await verifyPlaylist(playlist);
+  if (checked.songs.length > 0) {
+    // A fresh list replaces the one this listener sees for this step.
+    const saveKey = personal ? `mood:v1:${deviceId}:${mood.id}:${step}` : key;
+    await sql`insert into musie.search_cache (cache_key, payload) values (${saveKey}, ${sql.json(checked)})
               on conflict (cache_key) do update set payload = excluded.payload, created_at = now()`;
   }
-  return playlist;
+  return { ...checked, tunedBy: plays };
 }
 
 /** The official YouTube video for a song by name, or null. Cached a month for everyone. */
@@ -931,6 +1016,23 @@ async function route(req: Request): Promise<Response> {
       })),
       missing: songs.filter((_: unknown, i: number) => found[i] === null),
     });
+  }
+
+  if (method === "POST" && path === "/moods/playlist") {
+    const mood = moodById(body.mood);
+    if (!mood) throw new HttpError(400, "Which mood?");
+    return json(await moodPlaylist(deviceId, mood, body.fresh === true));
+  }
+
+  if (method === "POST" && path === "/moods/feedback") {
+    const mood = moodById(body.mood);
+    const title = cleanText(body.title, 120), artist = cleanText(body.artist, 80);
+    const signal = ["played", "skipped", "liked"].includes(body.signal) ? String(body.signal) : null;
+    if (!mood || !title || !artist || !signal) throw new HttpError(400, "Invalid feedback");
+    if (!feedbackLimiter.allow(deviceId)) return json({ ok: false });
+    await sql`insert into musie.mood_feedback (device_id, mood, title, artist, signal)
+              values (${deviceId}, ${mood.id}, ${title}, ${artist}, ${signal})`;
+    return json({ ok: true });
   }
 
   if (method === "GET" && path === "/trending") {

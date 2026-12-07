@@ -51,6 +51,17 @@ final class FakeAPI: MusieAPI, @unchecked Sendable {
             missing: songs.filter { inspiredVideos[$0.title] == nil }.map { InspiredPlay.Song(title: $0.title, artist: $0.artist) }
         )
     }
+    var moodCalls: [(mood: String, fresh: Bool)] = []
+    var nextMood: MoodPlaylist?
+    var moodSignals: [(mood: String, title: String, signal: MoodSignal)] = []
+    func moodPlaylist(mood: String, fresh: Bool) async throws -> MoodPlaylist {
+        moodCalls.append((mood, fresh))
+        if let nextMood { return nextMood }
+        throw APIError(status: 503, message: "offline")
+    }
+    func moodFeedback(mood: String, title: String, artist: String, signal: MoodSignal) async throws {
+        moodSignals.append((mood, title, signal))
+    }
     func playlists() async throws -> [PlaylistSummary] { [] }
     func playlist(id: String) async throws -> PlaylistDetail { throw APIError(status: 404, message: "nope") }
     func createPlaylist(name: String, mood: String, description: String, picks: [Pick]) async throws -> PlaylistDetail {
@@ -461,6 +472,49 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(titles.contains("Playlists"))
         XCTAssertFalse(titles.contains("Mood Search"))
         XCTAssertEqual(Screen.playlists.title, "Playlists")
+    }
+
+    func testMainMenuOffersMoodInsteadOfNowPlaying() {
+        let (model, _) = makeModel()
+        let ids = model.rows(for: .main).map(\.id)
+        XCTAssertEqual(Array(ids.prefix(2)), ["search", "moods"])
+        XCTAssertFalse(ids.contains("now"))
+        model.activate(1)
+        XCTAssertEqual(model.screen, .moods)
+        XCTAssertEqual(model.screen.title, "Mood")
+        XCTAssertEqual(model.rows(for: .moods).count, Mood.all.count)
+    }
+
+    func testMoodSignalFromHowFarTheSongGot() {
+        XCTAssertEqual(MoodModel.signal(furthest: 120, duration: 200), .played)
+        XCTAssertEqual(MoodModel.signal(furthest: 198, duration: 200), .played)
+        XCTAssertEqual(MoodModel.signal(furthest: 12, duration: 200), .skipped)
+        XCTAssertNil(MoodModel.signal(furthest: 60, duration: 200))
+    }
+
+    func testMoodPlaylistLoadsPlaysAndLearnsFromALike() async {
+        let (model, api) = makeModel()
+        let songs = [
+            InspiredSong(title: "September", artist: "Earth, Wind & Fire", year: 1978, album: nil, artworkUrl: nil),
+            InspiredSong(title: "Treasure", artist: "Bruno Mars", year: 2013, album: nil, artworkUrl: nil),
+        ]
+        api.nextMood = MoodPlaylist(name: "Sunny Side Up", brief: "Bright pop", songs: songs, tunedBy: 0)
+        api.inspiredVideos = ["September": makePick("aaaaaaaaaaa", score: 90), "Treasure": makePick("bbbbbbbbbbb", score: 90)]
+        model.openMoods()
+        model.activate(Mood.all.firstIndex { $0.id == "happy" }!)
+        XCTAssertEqual(model.screen, .mood("happy"))
+        for _ in 0..<100 where model.moods.playlist == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        let ids = model.rows(for: .mood("happy")).map(\.id)
+        XCTAssertEqual(Array(ids.prefix(2)), ["mood-play", "mood-fresh"])
+        XCTAssertEqual(ids.count, 4)
+        XCTAssertEqual(api.moodCalls.first?.mood, "happy")
+        model.activate(0)
+        for _ in 0..<100 where model.player.current == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.player.current?.id, "aaaaaaaaaaa")
+        model.toggleLike(model.player.current!)
+        for _ in 0..<100 where api.moodSignals.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(api.moodSignals.first?.signal, .liked)
+        XCTAssertEqual(api.moodSignals.first?.title, "September")
     }
 
     func testLikeTogglesLocallyAndOnServer() async throws {

@@ -33,11 +33,11 @@ struct RootView: View {
                     onScanEnd: { model.endScan() },
                     onPlayPause: { model.playPause() },
                     onSelect: { model.select() },
-                    tint: player.palette?.accent ?? .white
+                    tint: model.bodyPalette?.accent ?? .white
                 )
                 // The wheel is glass on the dark body whatever the phone's setting.
                 .environment(\.colorScheme, .dark)
-                .animation(.easeInOut(duration: 1.2), value: player.palette)
+                .animation(.easeInOut(duration: 1.2), value: model.bodyPalette)
                 // Keeps the wheel clear of the home bar on short phones.
                 Spacer(minLength: 28)
             }
@@ -49,17 +49,17 @@ struct RootView: View {
         // The screen and wheel keep the phone's own light or dark look; only the body goes dark.
         .environment(\.colorScheme, systemScheme)
         .background(
-            // Black until a song plays, then the song's cover colours, fading from one song to the next.
+            // Black until something plays, then the song's (or episode's) cover colours, fading from one to the next.
             ZStack {
                 Color.black
-                if let palette = player.palette {
+                if let palette = model.bodyPalette {
                     AlbumBackdrop(palette: palette)
                         .id(palette)
                         .transition(.opacity)
                 }
             }
             .ignoresSafeArea()
-            .animation(.easeInOut(duration: 1.4), value: player.palette)
+            .animation(.easeInOut(duration: 1.4), value: model.bodyPalette)
         )
         // Light status bar text over the dark body.
         .preferredColorScheme(.dark)

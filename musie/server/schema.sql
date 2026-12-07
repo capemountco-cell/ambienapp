@@ -107,3 +107,17 @@ create table if not exists musie.friends (
 );
 create index if not exists friends_friend_idx on musie.friends(friend_id);
 alter table musie.friends enable row level security;
+
+-- Mood playlists learn from what you play in each mood: songs you finish or like pull the next
+-- list toward them, songs you skip push it away.
+create table if not exists musie.mood_feedback (
+  id bigserial primary key,
+  device_id uuid not null references musie.devices(id) on delete cascade,
+  mood text not null,
+  title text not null,
+  artist text not null,
+  signal text not null check (signal in ('played', 'skipped', 'liked')),
+  created_at timestamptz not null default now()
+);
+create index if not exists mood_feedback_device_mood_idx on musie.mood_feedback(device_id, mood, created_at desc);
+alter table musie.mood_feedback enable row level security;

@@ -12,7 +12,7 @@ struct DeviceScreen: View {
     /// Screens that paint themselves dark right to the edge.
     private var darkScreen: Bool {
         switch model.screen {
-        case .nowPlaying, .podcastEpisode: return true
+        case .nowPlaying, .podcastEpisode, .moods: return true
         case .liked: return !model.likedList.isEmpty
         default: return false
         }
@@ -40,7 +40,7 @@ struct DeviceScreen: View {
             }
             // Loading never covers the screen: a slim strip under the title bar while the song and
             // menus stay visible and usable.
-            if let busy = model.busy {
+            if let busy = model.busy, !model.loadingShownInList {
                 BusyStrip(message: busy)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -115,7 +115,7 @@ struct DeviceScreen: View {
             }
         case .podcastTop:
             VStack(spacing: 0) {
-                PodcastShelf(shows: model.podcastTop, focus: model.selection)
+                PodcastShelf(shows: model.podcastTop, focus: model.selection) { model.scroll(by: $0) }
                 MenuList(model: model)
             }
         case let .podcastShow(show):
@@ -125,6 +125,17 @@ struct DeviceScreen: View {
             }
         case .liked where !model.likedList.isEmpty:
             CoverFlow(model: model)
+        case .moods:
+            MoodFlow(model: model)
+        case let .mood(id):
+            if let mood = Mood.named(id) {
+                VStack(spacing: 0) {
+                    MoodHeader(mood: mood, playlist: model.moods.playlist, loading: model.moods.loading)
+                    MenuList(model: model)
+                }
+            } else {
+                MenuList(model: model)
+            }
         default:
             MenuList(model: model)
         }
@@ -563,6 +574,11 @@ struct RowView: View {
                 .foregroundStyle(selected ? .white : row.trailing == .heart ? Color.pink : Theme.rowSubtext)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 28, height: 28)
+        case .spinner:
+            ProgressView()
+                .controlSize(.small)
+                .tint(selected ? .white : Theme.rowSubtext)
+                .accessibilityLabel("Loading")
         }
     }
 }

@@ -17,6 +17,11 @@ protocol MusieAPI: Sendable {
     func inspired(title: String, artist: String) async throws -> InspiredPlaylist
     /// The official YouTube videos for up to four inspired songs, in order.
     func playInspired(_ songs: [InspiredSong]) async throws -> InspiredPlay
+    /// A mood's playlist, curated by the AI and shaped by this listener's plays in that mood.
+    /// `fresh` asks for new picks now.
+    func moodPlaylist(mood: String, fresh: Bool) async throws -> MoodPlaylist
+    /// Tells the server how a mood song went, so the next playlist for that mood fits better.
+    func moodFeedback(mood: String, title: String, artist: String, signal: MoodSignal) async throws
     func playlists() async throws -> [PlaylistSummary]
     func playlist(id: String) async throws -> PlaylistDetail
     func createPlaylist(name: String, mood: String, description: String, picks: [Pick]) async throws -> PlaylistDetail
@@ -47,8 +52,10 @@ struct FriendProfile: Codable, Equatable {
     var avatarAt: Double? = nil
 }
 
-/// Fakes and previews needn't know about friends.
+/// Fakes and previews needn't know about friends or moods.
 extension MusieAPI {
+    func moodPlaylist(mood: String, fresh: Bool) async throws -> MoodPlaylist { throw APIError(status: 0, message: "Moods aren't available.") }
+    func moodFeedback(mood: String, title: String, artist: String, signal: MoodSignal) async throws {}
     func friendProfile() async throws -> FriendProfile { throw APIError(status: 0, message: "Friends aren't available.") }
     func setFriendName(_ name: String) async throws -> FriendProfile { throw APIError(status: 0, message: "Friends aren't available.") }
     func setAvatar(_ jpeg: Data?) async throws -> FriendProfile { throw APIError(status: 0, message: "Friends aren't available.") }
@@ -99,6 +106,14 @@ actor HTTPMusieAPI: MusieAPI {
 
     func playInspired(_ songs: [InspiredSong]) async throws -> InspiredPlay {
         try await send("POST", "/inspired/play", body: ["songs": songs.prefix(4).map { ["title": $0.title, "artist": $0.artist] }])
+    }
+
+    func moodPlaylist(mood: String, fresh: Bool) async throws -> MoodPlaylist {
+        try await send("POST", "/moods/playlist", body: ["mood": mood, "fresh": fresh])
+    }
+
+    func moodFeedback(mood: String, title: String, artist: String, signal: MoodSignal) async throws {
+        let _: OK = try await send("POST", "/moods/feedback", body: ["mood": mood, "title": title, "artist": artist, "signal": signal.rawValue])
     }
 
     func playlists() async throws -> [PlaylistSummary] {

@@ -34,6 +34,10 @@ import {
   sanitizeScores,
   scoreSong,
   words,
+  moodById,
+  moodTaste,
+  withoutSkipped,
+  fallbackSongs,
 } from "./logic.ts";
 
 function cand(id: string, duration: number | null = 200): Candidate {
@@ -456,4 +460,49 @@ Deno.test("a sped-up take on the artist's own channel is shown even when Apple d
 Deno.test("titles that name another take of a song", () => {
   const t = (title: string) => isTake({ videoId: "x", title, channel: "c", description: "", thumbnailUrl: null, durationSeconds: 150, publishedAt: null });
   assertEquals([t("DOD (Sped Up)"), t("Song - Slowed"), t("JT - DOD (Official Audio)"), t("DOD")], [true, true, false, false]);
+});
+
+Deno.test("moodTaste: newest signal wins, likes always count as loved", () => {
+  const t = moodTaste([
+    { title: "A", artist: "X", signal: "skipped" },
+    { title: "A", artist: "X", signal: "played" },
+    { title: "B", artist: "Y", signal: "played" },
+    { title: "C", artist: "Z", signal: "skipped" },
+    { title: "C", artist: "Z", signal: "liked" },
+    { title: "D", artist: "W", signal: "skipped" },
+  ]);
+  const names = (l: { title: string }[]) => l.map((s) => s.title).sort();
+  assertEquals(names(t.loved), ["B", "C"]);
+  assertEquals(names(t.skipped), ["A", "D"]);
+  assertEquals(names(t.heard), ["A", "B", "C", "D"]);
+});
+
+Deno.test("withoutSkipped drops skipped songs, ignoring case", () => {
+  const songs = [{ title: "Hello", artist: "Adele" }, { title: "Run", artist: "Joji" }];
+  const kept = withoutSkipped(songs as never, [{ title: "hello", artist: "ADELE" }]);
+  assertEquals((kept as { title: string }[]).map((s) => s.title), ["Run"]);
+});
+
+Deno.test("moodById knows the moods", () => {
+  assertEquals(moodById("chill")?.name, "Chill");
+  assertEquals(moodById("nope"), null);
+});
+
+Deno.test("an artist's channel with a tag run into its name counts as theirs", () => {
+  const c = { videoId: "RWPCT6I-o-A", title: "Offset - Something I Need", channel: "OFFSETYRN", description: "", thumbnailUrl: null, durationSeconds: 147, publishedAt: null, views: 1550448 };
+  // Apple didn't answer: YouTube alone must still show it's Offset's own upload.
+  const viaYouTube = officialScore({ ...c, title: "Offset - Something I Need (Official Video)" }, []);
+  assertEquals(viaYouTube.release?.artist, "OFFSETYRN");
+  assert(viaYouTube.score >= 60);
+});
+
+Deno.test("fallbackSongs never leaves a clear search empty and skips reactions", () => {
+  const mk = (id: string, title: string, channel: string, views: number) => ({ videoId: id, title, channel, description: "", thumbnailUrl: null, durationSeconds: 150, publishedAt: null, views });
+  const out = fallbackSongs("offset something i need", [
+    mk("aaaaaaaaaaa", "REACTING to Offset - Something I Need", "Some Reactor", 900000),
+    mk("bbbbbbbbbbb", "Offset - Something I Need", "OFFSETYRN", 1550448),
+    mk("ccccccccccc", "Offset - Something I Need (Audio)", "OFFSETYRN", 65183),
+  ]);
+  assertEquals(out[0].c.videoId, "bbbbbbbbbbb");
+  assert(!out.some((x) => x.c.videoId === "aaaaaaaaaaa"));
 });

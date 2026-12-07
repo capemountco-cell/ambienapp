@@ -88,6 +88,20 @@ struct InspiredPlaylist: Codable, Hashable {
 }
 
 /// The YouTube videos found for some inspired songs, and the songs YouTube had no official video for.
+/// A mood's playlist, curated by the AI for this listener (musie-api's /moods/playlist). `tunedBy`
+/// is how many of their plays, likes and skips in this mood shaped it.
+struct MoodPlaylist: Codable, Hashable {
+    let name: String
+    let brief: String
+    let songs: [InspiredSong]
+    var tunedBy: Int? = nil
+}
+
+/// What a play in a mood said about the song, for the next mood playlist.
+enum MoodSignal: String, Codable {
+    case played, skipped, liked
+}
+
 struct InspiredPlay: Codable, Hashable {
     struct Song: Codable, Hashable {
         let title: String

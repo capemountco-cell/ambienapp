@@ -8,66 +8,116 @@ enum PodcastTheme {
     static let soft = Color(red: 0.80, green: 0.75, blue: 0.85)
 }
 
-/// Apple's Top Shows as a little Cover Flow above the Podcasts menus. On Top Shows it follows the
-/// highlighted row; elsewhere it shows the chart's #1.
+/// Apple's Top Shows in the same Cover Flow as Liked Songs, just smaller: the centre cover flat and
+/// lit, its neighbours turned in and stacked, each with a reflection, and the backdrop taking the
+/// centre cover's colours as you pass through them. On Top Shows it follows the highlighted row (the
+/// wheel flips covers, and so does a swipe); elsewhere it shows the chart's #1.
 struct PodcastShelf: View {
     let shows: [PodcastShow]
     let focus: Int
+    /// A swipe across the covers moves the highlight this many rows; nil where it can't.
+    var onSwipe: ((Int) -> Void)? = nil
+
+    @State private var palette: AlbumPalette?
+    @State private var dragSteps = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let side: CGFloat = 96
 
     var body: some View {
+        let ink = palette ?? .neutral
         ZStack(alignment: .bottom) {
-            LinearGradient(colors: [PodcastTheme.deep, PodcastTheme.mid], startPoint: .top, endPoint: .bottom)
+            AlbumBackdrop(palette: ink)
             if shows.isEmpty {
                 HStack(spacing: 8) {
-                    ProgressView().tint(PodcastTheme.accent).controlSize(.small)
-                    Text("Loading Top Shows…").font(.system(size: 12, weight: .medium)).foregroundStyle(PodcastTheme.soft)
+                    ProgressView().tint(ink.text).controlSize(.small)
+                    Text("Loading Top Shows…").font(.system(size: 12, weight: .medium)).foregroundStyle(ink.subtext)
                 }
                 .frame(maxHeight: .infinity)
             } else {
-                covers
-                    .padding(.bottom, 34)
-                    .frame(maxHeight: .infinity)
-                caption
-                    .padding(.bottom, 8)
+                VStack(spacing: 8) {
+                    covers
+                    caption(ink)
+                }
+                .padding(.top, 14)
+                .padding(.bottom, 10)
+                .frame(maxHeight: .infinity, alignment: .top)
             }
         }
-        .frame(height: 150)
+        .frame(height: 206)
         .clipped()
+        .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86), value: current)
+        .animation(.easeInOut(duration: 0.9), value: palette)
+        .task(id: shows.indices.contains(current) ? shows[current].artwork : nil) {
+            guard shows.indices.contains(current), let url = shows[current].artwork else { return }
+            if let found = await PaletteLookup.shared.palette(for: url) { palette = found }
+        }
     }
 
-    private var current: Int { min(max(0, focus), shows.count - 1) }
+    private var current: Int { min(max(0, focus), max(0, shows.count - 1)) }
 
     private var covers: some View {
-        ZStack {
+        ZStack(alignment: .top) {
             ForEach(Array(shows.enumerated()), id: \.element.id) { i, show in
-                let offset = i - current
-                if abs(offset) <= 3 {
-                    AlbumCover(url: show.artwork, size: offset == 0 ? 86 : 62, corner: offset == 0 ? 8 : 6)
-                        .shadow(color: .black.opacity(offset == 0 ? 0.5 : 0.25), radius: offset == 0 ? 10 : 4, y: 4)
-                        .rotation3DEffect(.degrees(offset == 0 ? 0 : (offset < 0 ? 50 : -50)), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
-                        .offset(x: offset == 0 ? 0 : CGFloat(offset) * 38 + (offset < 0 ? -34 : 34))
-                        .opacity(offset == 0 ? 1 : 0.8 - Double(abs(offset)) * 0.12)
-                        .zIndex(Double(10 - abs(offset)))
-                }
+                let d = i - current
+                if abs(d) <= 4 { cover(show, offset: d) }
             }
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: current)
+        .frame(maxWidth: .infinity)
+        .frame(height: side * 1.32, alignment: .top)
+        .contentShape(Rectangle())
+        .gesture(swipe)
         .accessibilityHidden(true)
     }
 
-    private var caption: some View {
+    private func cover(_ show: PodcastShow, offset d: Int) -> some View {
+        let sign = CGFloat(d.signum())
+        let distance = CGFloat(abs(d))
+        let x = d == 0 ? 0 : sign * (side * 0.62 + (distance - 1) * side * 0.24)
+        return VStack(spacing: 2) {
+            AlbumCover(url: show.artwork, size: side, corner: 4)
+            AlbumCover(url: show.artwork, size: side, corner: 4)
+                .scaleEffect(x: 1, y: -1)
+                .frame(width: side, height: side * 0.3, alignment: .top)
+                .clipped()
+                .mask(LinearGradient(colors: [.black.opacity(0.32), .clear], startPoint: .top, endPoint: .bottom))
+        }
+        .shadow(color: .black.opacity(d == 0 ? 0.35 : 0.2), radius: 10, y: 7)
+        .rotation3DEffect(.degrees(Double(-sign) * 62), axis: (x: 0, y: 1, z: 0), anchor: .center, perspective: 0.55)
+        .scaleEffect(d == 0 ? 1 : 0.84)
+        .brightness(d == 0 ? 0 : -min(0.45, 0.16 + Double(distance) * 0.07))
+        .offset(x: x)
+        .zIndex(Double(-abs(d)))
+    }
+
+    private func caption(_ ink: AlbumPalette) -> some View {
         let show = shows[current]
         return VStack(spacing: 1) {
             Text("#\(current + 1) · \(show.name)")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(.white)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(ink.text)
                 .lineLimit(1)
             Text(show.genre.map { "\($0) · Apple Podcasts chart" } ?? "Top Shows · Apple Podcasts chart")
                 .font(.system(size: 11))
-                .foregroundStyle(PodcastTheme.soft)
+                .foregroundStyle(ink.subtext)
                 .lineLimit(1)
         }
         .padding(.horizontal, 12)
+        .id(show.id)
+        .transition(.opacity)
+    }
+
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                guard let onSwipe else { return }
+                let steps = Int((-value.translation.width / (side * 0.3)).rounded(.towardZero))
+                if steps != dragSteps {
+                    onSwipe(steps - dragSteps)
+                    dragSteps = steps
+                }
+            }
+            .onEnded { _ in dragSteps = 0 }
     }
 }
 
@@ -108,6 +158,10 @@ struct PodcastNowPlaying: View {
 
     private let barCount = 44
 
+    private var ink: AlbumPalette? { podcast.palette }
+    private var accent: Color { ink?.accent ?? PodcastTheme.accent }
+    private var soft: Color { ink?.subtext ?? PodcastTheme.soft }
+
     var body: some View {
         if let e = podcast.episode {
             ScrollView {
@@ -118,14 +172,14 @@ struct PodcastNowPlaying: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(e.showName.uppercased())
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(PodcastTheme.accent)
+                                .foregroundStyle(accent)
                                 .lineLimit(1)
                             Text(e.title)
                                 .font(.system(size: 16, weight: .bold))
                                 .foregroundStyle(.white)
                                 .lineLimit(3)
                             if let date = PodcastFormat.date(e.releaseDate) {
-                                Text(date).font(.system(size: 11)).foregroundStyle(PodcastTheme.soft)
+                                Text(date).font(.system(size: 11)).foregroundStyle(soft)
                             }
                         }
                         Spacer(minLength: 0)
@@ -139,7 +193,7 @@ struct PodcastNowPlaying: View {
                         Text(podcast.duration > 0 ? "-" + PodcastFormat.clock(podcast.duration - podcast.elapsed) : "--:--")
                     }
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(PodcastTheme.soft)
+                    .foregroundStyle(soft)
                     HStack(spacing: 10) {
                         Spacer(minLength: 0)
                         pill("gobackward.15", label: "Back 15 seconds") { podcast.skip(-15) }
@@ -148,7 +202,7 @@ struct PodcastNowPlaying: View {
                                 .font(.system(size: 13, weight: .heavy))
                                 .foregroundStyle(PodcastTheme.deep)
                                 .frame(minWidth: 58, minHeight: 36)
-                                .background(Capsule().fill(PodcastTheme.accent))
+                                .background(Capsule().fill(accent))
                         }
                         .accessibilityLabel("Speed \(rateText)")
                         pill("goforward.30", label: "Ahead 30 seconds") { podcast.skip(30) }
@@ -157,13 +211,24 @@ struct PodcastNowPlaying: View {
                     if let summary = e.summary, !summary.isEmpty {
                         Text(summary)
                             .font(.system(size: 12))
-                            .foregroundStyle(PodcastTheme.soft)
+                            .foregroundStyle(soft)
                             .lineLimit(6)
                     }
                 }
                 .padding(14)
             }
-            .background(LinearGradient(colors: [PodcastTheme.mid, PodcastTheme.deep], startPoint: .topLeading, endPoint: .bottomTrailing))
+            // The cover's colours, as a song's cover colours Now Playing.
+            .background {
+                ZStack {
+                    LinearGradient(colors: [PodcastTheme.mid, PodcastTheme.deep], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    if let ink {
+                        AlbumBackdrop(palette: ink)
+                            .id(ink)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.9), value: ink)
+            }
         } else {
             VStack(spacing: 6) {
                 Image(systemName: "mic").font(.system(size: 26, weight: .bold)).foregroundStyle(Theme.rowSubtext)
@@ -191,7 +256,7 @@ struct PodcastNowPlaying: View {
                     let x = Double(i)
                     let h = 0.25 + 0.75 * abs(sin(x * 1.7 + seed) * cos(x * 0.4 + seed / 7))
                     RoundedRectangle(cornerRadius: 1)
-                        .fill(Double(i) / Double(barCount) < progress ? PodcastTheme.accent : Color.white.opacity(0.22))
+                        .fill(Double(i) / Double(barCount) < progress ? accent : Color.white.opacity(0.22))
                         .frame(height: geo.size.height * h)
                 }
             }

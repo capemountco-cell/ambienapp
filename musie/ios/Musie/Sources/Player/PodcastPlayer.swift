@@ -12,6 +12,8 @@ final class PodcastPlayer: ObservableObject {
     @Published private(set) var elapsed: Double = 0
     @Published private(set) var duration: Double = 0
     @Published private(set) var rate: Float
+    /// The episode cover's colours, which tint Podcast Now Playing and the whole app like a song's cover.
+    @Published private(set) var palette: AlbumPalette?
     /// Set by AppModel: called when an episode starts, so the song player can pause.
     var onStart: (() -> Void)?
 
@@ -31,6 +33,19 @@ final class PodcastPlayer: ObservableObject {
             elapsed = library.position(of: e.id)
             duration = e.duration ?? 0
         }
+        loadPalette()
+    }
+
+    private var paletteTask: Task<Void, Never>?
+
+    private func loadPalette() {
+        paletteTask?.cancel()
+        guard let e = episode, let url = e.artwork else { palette = nil; return }
+        paletteTask = Task { [weak self] in
+            let found = await PaletteLookup.shared.palette(for: url)
+            guard !Task.isCancelled, let self, self.episode?.id == e.id else { return }
+            self.palette = found
+        }
     }
 
     /// Starts (or carries on with) an episode, from where you left off.
@@ -44,6 +59,7 @@ final class PodcastPlayer: ObservableObject {
         guard let url = URL(string: episode.audioURL) else { return }
         self.episode = episode
         library.lastEpisode = episode
+        loadPalette()
         duration = episode.duration ?? 0
         var start = library.isFinished(episode.id) ? 0 : library.position(of: episode.id)
         if duration > 0, start > duration - 10 { start = 0 }
