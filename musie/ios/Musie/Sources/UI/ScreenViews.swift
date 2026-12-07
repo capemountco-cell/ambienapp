@@ -313,6 +313,26 @@ struct MenuList: View {
             .buttonStyle(.plain)
             .disabled(row.action == nil)
             .accessibilityAddTraits(selected ? .isSelected : [])
+            // The heart is its own button on top of the row: tap it to unlike (or like again).
+            .overlay(alignment: .trailing) {
+                if let tap = row.trailingAction {
+                    Button {
+                        Haptics.select()
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { tap() }
+                    } label: {
+                        Color.clear.frame(width: 52, height: Theme.rowHeight).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(row.trailing == .heart ? "Unlike \(row.title)" : "Like \(row.title) again")
+                }
+            }
+            .contextMenu {
+                if let title = row.removeTitle, let remove = row.trailingAction {
+                    Button(role: .destructive, action: remove) {
+                        Label(title, systemImage: "heart.slash")
+                    }
+                }
+            }
         }
     }
 }
@@ -341,6 +361,7 @@ struct RowView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
         .frame(minHeight: Theme.rowHeight)
+        .opacity(row.trailing == .heartOutline && !selected ? 0.5 : 1)
         .background(selected ? AnyShapeStyle(Theme.selectionGradient) : AnyShapeStyle(Color.clear))
         .overlay(alignment: .bottom) {
             if !selected { Rectangle().fill(Theme.divider).frame(height: 0.5).padding(.leading, 12) }
@@ -363,10 +384,12 @@ struct RowView: View {
             Text(text)
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(selected ? .white : Theme.rowSubtext)
-        case .heart:
-            Image(systemName: "heart.fill")
-                .font(.system(size: 14))
-                .foregroundStyle(selected ? .white : Color.pink)
+        case .heart, .heartOutline:
+            Image(systemName: row.trailing == .heart ? "heart.fill" : "heart")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(selected ? .white : row.trailing == .heart ? Color.pink : Theme.rowSubtext)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 28, height: 28)
         }
     }
 }

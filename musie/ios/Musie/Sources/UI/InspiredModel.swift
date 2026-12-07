@@ -25,6 +25,7 @@ final class InspiredModel: ObservableObject {
     var albumWait: Duration = .milliseconds(1500)
 
     private let api: MusieAPI
+    private let cache: InspiredCache
     private weak var player: PlayerController?
     private var seedKey: String?
     private var fetchTask: Task<Void, Never>?
@@ -36,8 +37,9 @@ final class InspiredModel: ObservableObject {
     private var current: (pick: Pick?, album: AlbumInfo?) = (nil, nil)
     private var bag: Set<AnyCancellable> = []
 
-    init(api: MusieAPI, player: PlayerController) {
+    init(api: MusieAPI, player: PlayerController, cache: InspiredCache) {
         self.api = api
+        self.cache = cache
         self.player = player
         // @Published sends the new value before the property changes, so use what is sent.
         player.$queue.map(\.current).removeDuplicates()
@@ -99,6 +101,26 @@ final class InspiredModel: ObservableObject {
         let key = Self.key(title, artist)
         if key == seedKey, playlist != nil || loading { return }
         fetchTask?.cancel()
+        // Saved on the device from an earlier play: show it now, no call at all.
+        if let saved = cache.list(for: key) {
+            seedKey = key
+            loading = false
+            failed = nil
+            show(saved)
+            return
+        }
+        // A new song: drop the last song's list at once rather than show it under this one.
+        if playlist != nil, playingIndex == nil {
+            extendTask?.cancel()
+            extendTask = nil
+            playlist = nil
+            indexOfVideo = [:]
+            unavailable = []
+            lastQueued = -1
+        }
+        seedKey = nil
+        loading = true
+        failed = nil
         let wait = album == nil ? albumWait : .zero
         fetchTask = Task { [weak self] in
             // Apple's name usually lands within a second; it makes a better seed than a video title.
@@ -110,6 +132,7 @@ final class InspiredModel: ObservableObject {
             do {
                 let list = try await self.api.inspired(title: title, artist: artist)
                 guard !Task.isCancelled else { return }
+                self.cache.save(list, for: key)
                 self.show(list)
             } catch {
                 guard !Task.isCancelled else { return }

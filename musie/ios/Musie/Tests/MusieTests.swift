@@ -56,7 +56,8 @@ final class FakeAPI: MusieAPI, @unchecked Sendable {
     func deletePlaylist(id: String) async throws {}
     func logPlay(_ pick: Pick, query: String?) async throws {}
     func history() async throws -> [HistoryItem] { [] }
-    func likes() async throws -> [LikeItem] { [] }
+    var likeItems: [LikeItem] = []
+    func likes() async throws -> [LikeItem] { likeItems }
     func setLiked(_ liked: Bool, videoId: String) async throws { self.liked.append((liked, videoId)) }
     func health() async throws -> ServerHealth { ServerHealth(ok: true, database: true, openai: true, youtube: true) }
 }
@@ -562,6 +563,28 @@ final class InspiredTests: XCTestCase {
         XCTAssertEqual(api.inspiredCalls.last?.title, "Song bbbbbbbbbbb")
     }
 
+    func testASongPlayedAgainUsesTheListSavedOnTheDevice() async {
+        let (model, api) = makeModel()
+        model.inspired.visible = true
+        api.nextInspired = playlist(["Larger Than Life", "Say My Name"])
+        model.play([makePick("aaaaaaaaaaa", score: nil)], at: 0, mode: .sequential, query: nil)
+        await eventually { model.inspired.playlist?.songs.first?.title == "Larger Than Life" }
+        XCTAssertEqual(api.inspiredCalls.count, 1)
+
+        // Another song: the old list goes at once, and a new one comes for it.
+        api.nextInspired = playlist(["Genie in a Bottle"], seed: "Other")
+        model.play([makePick("bbbbbbbbbbb", score: nil)], at: 0, mode: .sequential, query: nil)
+        XCTAssertNotEqual(model.inspired.playlist?.songs.first?.title, "Larger Than Life", "No stale list under the new song")
+        await eventually { model.inspired.playlist?.songs.first?.title == "Genie in a Bottle" }
+        XCTAssertEqual(api.inspiredCalls.count, 2)
+
+        // The first song again: the same list, straight from the device.
+        model.play([makePick("aaaaaaaaaaa", score: nil)], at: 0, mode: .sequential, query: nil)
+        await eventually { model.inspired.playlist?.songs.first?.title == "Larger Than Life" }
+        XCTAssertEqual(model.inspired.playlist?.songs.map(\.title), ["Larger Than Life", "Say My Name"])
+        XCTAssertEqual(api.inspiredCalls.count, 2, "No new call for a song already seen")
+    }
+
     func testTappingASongPlaysItAndKeepsTheList() async {
         let (model, api) = makeModel()
         api.nextInspired = playlist(["One", "Two", "Three", "Four", "Five"])
@@ -656,5 +679,41 @@ final class InspiredContinueTests: XCTestCase {
         for _ in 0..<100 where model.player.current?.id != "11111111111" { try? await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(model.player.current?.id, "11111111111")
         XCTAssertEqual(model.inspired.nextSong?.title, "Two")
+    }
+}
+
+@MainActor
+final class LikedSongsTests: XCTestCase {
+    func testTappingTheHeartUnlikesButKeepsTheRowForUndo() async {
+        let api = FakeAPI()
+        let settings = Settings(defaults: UserDefaults(suiteName: "musie-like-\(UUID().uuidString)")!)
+        Haptics.enabled = false
+        let model = AppModel(api: api, settings: settings, store: LocalStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("musie-like-\(UUID().uuidString).json")))
+        let a = makePick("aaaaaaaaaaa", score: nil), b = makePick("bbbbbbbbbbb", score: nil)
+        model.toggleLike(a)
+        model.toggleLike(b)
+        api.likeItems = model.likes
+        model.openLiked()
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(model.rows(for: .liked).count, 2)
+
+        model.rows(for: .liked).first { $0.id == a.id }?.trailingAction?()
+        XCTAssertFalse(model.likedIds.contains(a.id), "Unliked")
+        let rows = model.rows(for: .liked)
+        XCTAssertEqual(rows.count, 2, "The row stays until the screen is opened again")
+        XCTAssertEqual(rows.first { $0.id == a.id }?.trailing, .heartOutline)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(api.liked.last?.0, false, "The server hears about it")
+
+        rows.first { $0.id == a.id }?.trailingAction?()
+        XCTAssertTrue(model.likedIds.contains(a.id), "A second tap likes it again")
+        XCTAssertEqual(model.rows(for: .liked).first { $0.id == a.id }?.trailing, .heart)
+
+        // Unlike, then reopen: gone.
+        model.rows(for: .liked).first { $0.id == b.id }?.trailingAction?()
+        api.likeItems = model.likes
+        model.menu()
+        model.openLiked()
+        XCTAssertEqual(model.rows(for: .liked).map(\.id), [a.id])
     }
 }

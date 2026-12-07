@@ -82,6 +82,47 @@ final class LocalStore {
         guard let data = try? JSONEncoder().encode(state) else { return }
         try? data.write(to: url, options: .atomic)
     }
+
+    /// Where the saved "Inspired by" playlists live, next to the state file.
+    var inspiredCacheURL: URL {
+        url.deletingPathExtension().appendingPathExtension("inspired.json")
+    }
+}
+
+/// "Inspired by" playlists kept on the device, so a song that comes round again shows the same
+/// list straight away, without asking the server (or the AI) again. Keeps the most recently used.
+final class InspiredCache {
+    private struct Entry: Codable {
+        var list: InspiredPlaylist
+        var used: Date
+    }
+
+    static let limit = 300
+    private let url: URL
+    private lazy var entries: [String: Entry] = {
+        guard let data = try? Data(contentsOf: url),
+              let saved = try? JSONDecoder().decode([String: Entry].self, from: data) else { return [:] }
+        return saved
+    }()
+
+    init(url: URL) { self.url = url }
+
+    func list(for key: String) -> InspiredPlaylist? {
+        guard var entry = entries[key] else { return nil }
+        entry.used = Date()
+        entries[key] = entry
+        return entry.list
+    }
+
+    func save(_ list: InspiredPlaylist, for key: String) {
+        entries[key] = Entry(list: list, used: Date())
+        if entries.count > Self.limit {
+            let oldest = entries.sorted { $0.value.used < $1.value.used }.prefix(entries.count - Self.limit)
+            for (k, _) in oldest { entries.removeValue(forKey: k) }
+        }
+        guard let data = try? JSONEncoder().encode(entries) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
 }
 
 /// The player body's backdrop. Classic is the original porcelain; the rest are bright neon gradients.
