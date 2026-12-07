@@ -32,8 +32,12 @@ struct RootView: View {
                     onScanBegin: { model.beginScan($0) },
                     onScanEnd: { model.endScan() },
                     onPlayPause: { model.playPause() },
-                    onSelect: { model.select() }
+                    onSelect: { model.select() },
+                    tint: player.palette?.accent ?? .white
                 )
+                // The wheel is glass on the dark body whatever the phone's setting.
+                .environment(\.colorScheme, .dark)
+                .animation(.easeInOut(duration: 1.2), value: player.palette)
                 Spacer(minLength: 12)
             }
             .frame(width: width, height: geo.size.height)
