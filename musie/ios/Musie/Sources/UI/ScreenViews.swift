@@ -115,7 +115,7 @@ struct DeviceScreen: View {
             }
         case .podcastTop:
             VStack(spacing: 0) {
-                PodcastShelf(shows: model.podcastTop, focus: model.selection)
+                PodcastShelf(shows: model.podcastTop, focus: model.selection) { model.scroll(by: $0) }
                 MenuList(model: model)
             }
         case let .podcastShow(show):
