@@ -1766,6 +1766,7 @@ final class AppModel: ObservableObject {
 
     private func persist() {
         store.save(local)
+        LikedSongs.save(local.likedIds)
     }
 }
 
