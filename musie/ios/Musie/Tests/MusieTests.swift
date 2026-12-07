@@ -585,6 +585,19 @@ final class InspiredTests: XCTestCase {
         XCTAssertEqual(api.inspiredCalls.count, 2, "No new call for a song already seen")
     }
 
+    func testRepeatThisSongTurnsOffWhenAnotherSongStarts() {
+        let (model, _) = makeModel()
+        XCTAssertFalse(model.player.toggleRepeatOne(), "Nothing playing: nothing to repeat")
+        model.play([makePick("aaaaaaaaaaa", score: nil), makePick("bbbbbbbbbbb", score: nil)], at: 0, mode: .sequential, query: nil)
+        XCTAssertTrue(model.player.toggleRepeatOne())
+        XCTAssertTrue(model.player.repeatOne)
+        XCTAssertFalse(model.player.toggleRepeatOne())
+        model.player.toggleRepeatOne()
+        model.player.next()
+        XCTAssertEqual(model.player.current?.id, "bbbbbbbbbbb")
+        XCTAssertFalse(model.player.repeatOne, "Repeat is for the song it was turned on for")
+    }
+
     func testTappingASongPlaysItAndKeepsTheList() async {
         let (model, api) = makeModel()
         api.nextInspired = playlist(["One", "Two", "Three", "Four", "Five"])

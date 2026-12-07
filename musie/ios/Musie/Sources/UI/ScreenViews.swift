@@ -424,6 +424,25 @@ struct NowPlayingDetail: View {
     /// Colours from the cover, which tint the whole screen.
     private var palette: AlbumPalette { player.palette ?? .neutral }
 
+    @State private var repeatFlash: RepeatFlash.Shown?
+    @State private var lastCoverTap = Date.distantPast
+
+    /// One tap or a double tap both mean "repeat this song": a second tap straight after the first
+    /// is the same gesture, not a change of mind.
+    private func tapCover() {
+        let now = Date()
+        defer { lastCoverTap = now }
+        guard now.timeIntervalSince(lastCoverTap) > 0.45 else { return }
+        let on = withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { player.toggleRepeatOne() }
+        Haptics.press()
+        let shown = RepeatFlash.Shown(on: on)
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.7)) { repeatFlash = shown }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(900))
+            if repeatFlash == shown { withAnimation(.easeOut(duration: 0.5)) { repeatFlash = nil } }
+        }
+    }
+
     private var artworkURL: URL? {
         player.album?.artworkURL ?? player.current?.track.thumbnailUrl.flatMap(URL.init(string:))
     }
@@ -454,7 +473,25 @@ struct NowPlayingDetail: View {
                                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                                         .strokeBorder(LinearGradient(colors: [palette.glow1, palette.glow2], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.5)
                                 )
+                                .overlay(alignment: .bottomTrailing) {
+                                    // Stays while the song is on repeat.
+                                    if player.repeatOne {
+                                        Image(systemName: "repeat.1")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .padding(6)
+                                            .background(Circle().fill(.black.opacity(0.55)))
+                                            .padding(7)
+                                            .transition(.scale.combined(with: .opacity))
+                                    }
+                                }
+                                .overlay { RepeatFlash(flash: repeatFlash) }
                                 .shadow(color: palette.glow1.opacity(0.55), radius: 26, y: 8)
+                                .contentShape(Rectangle())
+                                .onTapGesture { tapCover() }
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityLabel(player.repeatOne ? "Album cover. Repeat is on" : "Album cover")
+                                .accessibilityHint("Tap to repeat this song, or to stop repeating")
                                 .padding(.bottom, 8)
                             Text(player.album?.title ?? pick.track.title)
                                 .font(.system(size: 18, weight: .heavy))
@@ -777,5 +814,40 @@ struct ToastView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: message)
+    }
+}
+
+
+/// The repeat icon that pops up in the middle of the album cover after a tap, then fades away.
+struct RepeatFlash: View {
+    struct Shown: Equatable {
+        let on: Bool
+        let id = UUID()
+    }
+
+    let flash: Shown?
+
+    var body: some View {
+        if let flash {
+            VStack(spacing: 6) {
+                Image(systemName: flash.on ? "repeat.1" : "repeat")
+                    .font(.system(size: 30, weight: .semibold))
+                    .overlay {
+                        if !flash.on {
+                            // A slash through the icon: repeat is off.
+                            Capsule().frame(width: 3, height: 40).rotationEffect(.degrees(-45))
+                        }
+                    }
+                Text(flash.on ? "Repeat" : "Repeat off")
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .frame(width: 96, height: 96)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .environment(\.colorScheme, .dark)
+            .transition(.scale(scale: 0.7).combined(with: .opacity))
+            .id(flash.id)
+            .accessibilityHidden(true)
+        }
     }
 }

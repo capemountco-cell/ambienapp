@@ -23,6 +23,8 @@ final class PlayerController: NSObject, ObservableObject {
     @Published private(set) var album: AlbumInfo?
     /// Colours from the current song's cover, which tint the whole app. Nil: plain black.
     @Published private(set) var palette: AlbumPalette?
+    /// Plays the current song again when it ends, until it's switched off or another song starts.
+    @Published private(set) var repeatOne = false
     private let albums = AlbumLookup()
 
     let webView: WKWebView
@@ -150,6 +152,14 @@ final class PlayerController: NSObject, ObservableObject {
 
     func next() {
         advance(userInitiated: true)
+    }
+
+    /// Turns "repeat this song" on or off. Returns the new setting.
+    @discardableResult
+    func toggleRepeatOne() -> Bool {
+        guard current != nil else { return false }
+        repeatOne.toggle()
+        return repeatOne
     }
 
     func previous() {
@@ -311,6 +321,7 @@ final class PlayerController: NSObject, ObservableObject {
 
     private func startCurrent(autoplay: Bool, logPlay: Bool = true) {
         guard let pick = current else { return }
+        repeatOne = false
         scanTask?.cancel()
         commitTask?.cancel()
         scrubber.reset()
@@ -373,8 +384,15 @@ final class PlayerController: NSObject, ObservableObject {
         case "state":
             switch body["value"] as? Int {
             case 0:
-                state = .ended
-                advance(userInitiated: false)
+                if repeatOne {
+                    // Same song again from the top.
+                    currentTime = 0
+                    js("player && player.seekTo && player.seekTo(0, true); player && player.playVideo && player.playVideo()")
+                    state = .loading
+                } else {
+                    state = .ended
+                    advance(userInitiated: false)
+                }
             case 1: state = .playing
             case 2:
                 // A pause in the first seconds after leaving the screen is iOS's, not the user's.
