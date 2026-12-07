@@ -13,6 +13,10 @@ protocol MusieAPI: Sendable {
     func songs(query: String) async throws -> SearchResponse
     /// The most popular music on YouTube right now.
     func trending() async throws -> [Pick]
+    /// A playlist the AI curates from one song (cached on the server for a week per song).
+    func inspired(title: String, artist: String) async throws -> InspiredPlaylist
+    /// The official YouTube videos for up to four inspired songs, in order.
+    func playInspired(_ songs: [InspiredSong]) async throws -> InspiredPlay
     func playlists() async throws -> [PlaylistSummary]
     func playlist(id: String) async throws -> PlaylistDetail
     func createPlaylist(name: String, mood: String, description: String, picks: [Pick]) async throws -> PlaylistDetail
@@ -58,6 +62,14 @@ actor HTTPMusieAPI: MusieAPI {
         struct Wrapper: Decodable { let picks: [Pick] }
         let w: Wrapper = try await send("GET", "/trending")
         return w.picks
+    }
+
+    func inspired(title: String, artist: String) async throws -> InspiredPlaylist {
+        try await send("POST", "/inspired", body: ["title": title, "artist": artist])
+    }
+
+    func playInspired(_ songs: [InspiredSong]) async throws -> InspiredPlay {
+        try await send("POST", "/inspired/play", body: ["songs": songs.prefix(4).map { ["title": $0.title, "artist": $0.artist] }])
     }
 
     func playlists() async throws -> [PlaylistSummary] {

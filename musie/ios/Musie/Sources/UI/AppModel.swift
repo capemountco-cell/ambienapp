@@ -86,6 +86,8 @@ final class AppModel: ObservableObject {
 
     let api: MusieAPI
     let player: PlayerController
+    /// The AI playlist curated from the song that's playing, shown under Now Playing.
+    let inspired: InspiredModel
     let settings: Settings
     private let store: LocalStore
 
@@ -104,7 +106,9 @@ final class AppModel: ObservableObject {
         self.api = api
         self.settings = settings
         self.store = store
-        self.player = PlayerController(api: api, settings: settings)
+        let player = PlayerController(api: api, settings: settings)
+        self.player = player
+        self.inspired = InspiredModel(api: api, player: player)
         local = store.load()
         playlists = local.playlists
         player.onQueueChange = { [weak self] queue in
@@ -148,6 +152,18 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// From the title bar: jump to Now Playing, or back to it if it's already in the stack.
+    func showNowPlaying() {
+        guard player.current != nil, screen != .nowPlaying else { return }
+        if let i = stack.lastIndex(of: .nowPlaying) {
+            stack.removeSubrange((i + 1)...)
+            selections.removeSubrange((i + 1)...)
+            textFocused = false
+        } else {
+            push(.nowPlaying)
+        }
+    }
+
     func replaceTop(with screen: Screen) {
         guard stack.count > 1 else { return }
         stack[stack.count - 1] = screen
@@ -176,7 +192,7 @@ final class AppModel: ObservableObject {
     func scroll(by steps: Int) {
         guard steps != 0 else { return }
         if screen == .nowPlaying {
-            player.seek(by: Double(steps) * 5)
+            player.scrub(steps: steps)
             Haptics.tick()
             return
         }
@@ -230,6 +246,15 @@ final class AppModel: ObservableObject {
 
     func previous() {
         player.previous()
+    }
+
+    /// ⏮ / ⏭ held down: rewind (-1) or fast-forward (+1) through the song.
+    func beginScan(_ direction: Int) {
+        player.beginScan(direction)
+    }
+
+    func endScan() {
+        player.endScan()
     }
 
     func submitText() {
@@ -411,9 +436,9 @@ final class AppModel: ObservableObject {
                     self.settings.cycleThreshold()
                     self.objectWillChange.send()
                 },
-                Row(id: "theme", title: "Theme", subtitle: "Press to cycle the body colour", trailing: .text(settings.theme.name)) { [weak self] in
+                Row(id: "video", title: "Show Video", subtitle: "Off shows the album cover instead", trailing: .text(settings.showVideo ? "On" : "Off")) { [weak self] in
                     guard let self else { return }
-                    self.settings.cycleTheme()
+                    self.settings.showVideo.toggle()
                     self.objectWillChange.send()
                 },
                 Row(id: "haptics", title: "Wheel Haptics", trailing: .text(settings.haptics ? "On" : "Off")) { [weak self] in

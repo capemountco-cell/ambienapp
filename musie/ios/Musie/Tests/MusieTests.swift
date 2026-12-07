@@ -28,6 +28,23 @@ final class FakeAPI: MusieAPI, @unchecked Sendable {
         return SearchResponse(query: query, interpretation: "", playlistName: query, moodTags: [], picks: nextSongs)
     }
     func trending() async throws -> [Pick] { trendingPicks }
+    var inspiredCalls: [(title: String, artist: String)] = []
+    var nextInspired: InspiredPlaylist?
+    var playInspiredCalls: [[String]] = []
+    /// Song title → the pick YouTube "finds" for it; songs not listed come back missing.
+    var inspiredVideos: [String: Pick] = [:]
+    func inspired(title: String, artist: String) async throws -> InspiredPlaylist {
+        inspiredCalls.append((title, artist))
+        if let nextInspired { return nextInspired }
+        throw APIError(status: 503, message: "offline")
+    }
+    func playInspired(_ songs: [InspiredSong]) async throws -> InspiredPlay {
+        playInspiredCalls.append(songs.map(\.title))
+        return InspiredPlay(
+            picks: songs.compactMap { inspiredVideos[$0.title] },
+            missing: songs.filter { inspiredVideos[$0.title] == nil }.map { InspiredPlay.Song(title: $0.title, artist: $0.artist) }
+        )
+    }
     func playlists() async throws -> [PlaylistSummary] { [] }
     func playlist(id: String) async throws -> PlaylistDetail { throw APIError(status: 404, message: "nope") }
     func createPlaylist(name: String, mood: String, description: String, picks: [Pick]) async throws -> PlaylistDetail {
@@ -354,6 +371,50 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.local.recentSearches.first, "billie")
     }
 
+    func testTitleBarJumpsBackToNowPlaying() {
+        let (model, _) = makeModel()
+        let response = SearchResponse(query: "q", interpretation: "i", playlistName: "P", moodTags: [], picks: [makePick("aaaaaaaaaaa", score: 91)])
+        model.push(.results(response))
+        model.activate(3) // plays the song and opens Now Playing
+        XCTAssertEqual(model.screen, .nowPlaying)
+        model.push(.settings)
+        model.showNowPlaying()
+        XCTAssertEqual(model.screen, .nowPlaying)
+        XCTAssertEqual(model.stack.filter { $0 == .nowPlaying }.count, 1, "No duplicate Now Playing screens")
+        model.menu()
+        model.menu()
+        model.showNowPlaying()
+        XCTAssertEqual(model.screen, .nowPlaying)
+    }
+
+    func testAlbumMatchGuessesSongAndArtistFromVideo() {
+        let a = AlbumMatch.guess(title: "FUERZA REGIDA - QUE NO QUEDE HUELLA (LIVE SESSION)", channel: "FUERZA REGIDA")
+        XCTAssertEqual(a.song, "QUE NO QUEDE HUELLA")
+        XCTAssertEqual(a.artist, "FUERZA REGIDA")
+        let b = AlbumMatch.guess(title: "NEW LIFE (feat. Ye)", channel: "Don Toliver - Topic")
+        XCTAssertEqual(b.song, "NEW LIFE")
+        XCTAssertEqual(b.artist, "Don Toliver")
+        let c = AlbumMatch.guess(title: "Billie Eilish - ocean eyes (Official Music Video)", channel: "BillieEilishVEVO")
+        XCTAssertEqual(c.song, "ocean eyes")
+        XCTAssertEqual(c.artist, "Billie Eilish")
+    }
+
+    func testAlbumMatchPicksTheRightArtistAndBigCover() {
+        let results = [
+            AlbumMatch.Result(trackName: "Que No Quede Huella", artistName: "Bronco", collectionName: "A Todo Galope", artworkUrl100: "https://x/a/100x100bb.jpg"),
+            AlbumMatch.Result(trackName: "Que No Quede Huella", artistName: "Fuerza Regida", collectionName: "Pisteando Con La Regida, Vol. 4", artworkUrl100: "https://x/b/100x100bb.jpg"),
+        ]
+        let info = AlbumMatch.best(results, song: "QUE NO QUEDE HUELLA", artist: "FUERZA REGIDA")
+        XCTAssertEqual(info?.album, "Pisteando Con La Regida, Vol. 4")
+        XCTAssertEqual(info?.artworkURL?.absoluteString, "https://x/b/600x600bb.jpg")
+        XCTAssertNil(AlbumMatch.best(results, song: "Something Else Entirely", artist: "Nobody"))
+    }
+
+    func testVideoIsOffByDefault() {
+        let settings = Settings(defaults: UserDefaults(suiteName: "musie-video-\(UUID().uuidString)")!)
+        XCTAssertFalse(settings.showVideo)
+    }
+
     func testRenamedMenus() {
         let (model, _) = makeModel()
         let titles = model.rows(for: .main).map(\.title)
@@ -372,5 +433,228 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(api.liked.first?.0, true)
         model.toggleLike(pick)
         XCTAssertFalse(model.likedIds.contains(pick.id))
+    }
+}
+
+// MARK: Scrubbing
+
+final class ScrubberTests: XCTestCase {
+    func testWheelMovesFromTheTargetNotTheStaleTime() {
+        var s = Scrubber()
+        let t0 = Date()
+        XCTAssertEqual(s.step(1, current: 60, duration: 200, now: t0), 62)
+        // The player still reports 60, but the next step builds on 62.
+        XCTAssertEqual(s.step(1, current: 60, duration: 200, now: t0.addingTimeInterval(0.5)), 64)
+        XCTAssertTrue(s.isScrubbing)
+    }
+
+    func testSpinningFasterMovesFurther() {
+        XCTAssertEqual(Scrubber.secondsPerStep(sinceLastStep: nil), 2)
+        XCTAssertEqual(Scrubber.secondsPerStep(sinceLastStep: 0.3), 2)
+        XCTAssertEqual(Scrubber.secondsPerStep(sinceLastStep: 0.1), 4)
+        XCTAssertEqual(Scrubber.secondsPerStep(sinceLastStep: 0.02), 6)
+    }
+
+    func testClampsToTheSong() {
+        var s = Scrubber()
+        XCTAssertEqual(s.move(by: -30, current: 10, duration: 200), 0)
+        XCTAssertEqual(s.move(by: 500, current: 10, duration: 200), 199)
+    }
+
+    func testCommitsOnceThenIgnoresOldTimesUntilThePlayerArrives() {
+        var s = Scrubber()
+        let t0 = Date()
+        _ = s.move(by: 40, current: 60, duration: 200)
+        XCTAssertFalse(s.accept(reported: 60, now: t0))   // still scrubbing
+        XCTAssertEqual(s.commit(now: t0), 100)
+        XCTAssertNil(s.commit(now: t0))                   // only once
+        XCTAssertFalse(s.accept(reported: 60.5, now: t0.addingTimeInterval(0.5)))  // old position
+        XCTAssertTrue(s.accept(reported: 100.4, now: t0.addingTimeInterval(1)))    // arrived
+        XCTAssertTrue(s.accept(reported: 101, now: t0.addingTimeInterval(1.5)))
+    }
+
+    func testGivesUpWaitingAfterThreeSeconds() {
+        var s = Scrubber()
+        let t0 = Date()
+        _ = s.move(by: 40, current: 60, duration: 200)
+        _ = s.commit(now: t0)
+        XCTAssertTrue(s.accept(reported: 61, now: t0.addingTimeInterval(3.5)))
+    }
+
+    func testTopicChannelShowsAsTheArtist() {
+        XCTAssertEqual(AlbumMatch.cleanArtist("Billie Eilish - Topic"), "Billie Eilish")
+        XCTAssertEqual(AlbumMatch.cleanArtist("Bad Bunny"), "Bad Bunny")
+    }
+}
+
+// MARK: Inspired by
+
+func makeSong(_ title: String, artist: String = "Some Artist") -> InspiredSong {
+    InspiredSong(title: title, artist: artist, year: 2001, album: nil, artworkUrl: nil)
+}
+
+@MainActor
+final class InspiredTests: XCTestCase {
+    func makeModel() -> (AppModel, FakeAPI) {
+        let api = FakeAPI()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("musie-insp-\(UUID().uuidString).json")
+        let settings = Settings(defaults: UserDefaults(suiteName: "musie-insp-\(UUID().uuidString)")!)
+        Haptics.enabled = false
+        let model = AppModel(api: api, settings: settings, store: LocalStore(url: url))
+        model.inspired.albumWait = .zero
+        return (model, api)
+    }
+
+    /// Waits (up to two seconds) for async work on the main actor to settle.
+    func eventually(_ condition: @escaping () -> Bool) async {
+        var tries = 0
+        while tries < 100, !condition() {
+            tries += 1
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    func playlist(_ titles: [String], seed: String = "Bye Bye Bye") -> InspiredPlaylist {
+        InspiredPlaylist(seed: .init(title: seed, artist: "NSYNC"), name: "Y2K Pop", brief: "Create a pop playlist…", songs: titles.map { makeSong($0) })
+    }
+
+    func testDecodesInspiredPlaylistFromServer() throws {
+        let json = """
+        {"seed":{"title":"Bye Bye Bye","artist":"NSYNC"},"name":"Y2K Breakup Pop","brief":"Create a pop playlist inspired by NSYNC's…",
+         "songs":[{"title":"Larger Than Life","artist":"Backstreet Boys","year":1999,"album":"Millennium","artworkUrl":"https://is1-ssl.mzstatic.com/x/600x600bb.jpg"},
+                  {"title":"Say My Name","artist":"Destiny's Child","year":null,"album":null,"artworkUrl":null}]}
+        """
+        let p = try JSONDecoder().decode(InspiredPlaylist.self, from: Data(json.utf8))
+        XCTAssertEqual(p.songs.count, 2)
+        XCTAssertEqual(p.songs[0].album, "Millennium")
+        XCTAssertNil(p.songs[1].year)
+        let play = try JSONDecoder().decode(InspiredPlay.self, from: Data("""
+        {"picks":[{"track":{"videoId":"abcdefghijk","title":"Say My Name","channel":"Destiny's Child","thumbnailUrl":null,"durationSeconds":240},"scorecard":null}],
+         "missing":[{"title":"Larger Than Life","artist":"Backstreet Boys"}]}
+        """.utf8))
+        XCTAssertEqual(play.picks.first?.track.title, "Say My Name")
+        XCTAssertEqual(play.missing.first?.artist, "Backstreet Boys")
+    }
+
+    func testSeedPrefersAppleNamesOverTheVideoTitle() {
+        let pick = Pick(track: Track(videoId: "aaaaaaaaaaa", title: "NSYNC - Bye Bye Bye (Official Video)", channel: "NSYNCVEVO", thumbnailUrl: nil, durationSeconds: 200), scorecard: nil)
+        XCTAssertEqual(InspiredModel.seed(for: pick, album: nil).title, "Bye Bye Bye")
+        XCTAssertEqual(InspiredModel.seed(for: pick, album: nil).artist, "NSYNC")
+        let album = AlbumInfo(title: "Bye Bye Bye", artist: "*NSYNC", album: "No Strings Attached", artworkURL: nil)
+        XCTAssertEqual(InspiredModel.seed(for: pick, album: album).artist, "*NSYNC")
+    }
+
+    func testFetchesOnlyWhileVisibleAndFollowsTheSong() async {
+        let (model, api) = makeModel()
+        api.nextInspired = playlist(["Larger Than Life", "Say My Name"])
+        model.play([makePick("aaaaaaaaaaa", score: nil)], at: 0, mode: .sequential, query: nil)
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(api.inspiredCalls.isEmpty, "No AI call for a list nobody sees")
+        model.inspired.visible = true
+        await eventually { model.inspired.playlist != nil }
+        XCTAssertEqual(api.inspiredCalls.count, 1)
+        XCTAssertEqual(api.inspiredCalls.first?.title, "Song aaaaaaaaaaa")
+        XCTAssertEqual(model.inspired.playlist?.songs.count, 2)
+
+        // Another song: a new playlist for it.
+        model.play([makePick("bbbbbbbbbbb", score: nil)], at: 0, mode: .sequential, query: nil)
+        await eventually { api.inspiredCalls.count == 2 }
+        XCTAssertEqual(api.inspiredCalls.last?.title, "Song bbbbbbbbbbb")
+    }
+
+    func testTappingASongPlaysItAndKeepsTheList() async {
+        let (model, api) = makeModel()
+        api.nextInspired = playlist(["One", "Two", "Three", "Four", "Five"])
+        api.inspiredVideos = [
+            "Two": makePick("22222222222", score: nil),
+            "Three": makePick("33333333333", score: nil),
+            "Four": makePick("44444444444", score: nil),
+            "Five": makePick("55555555555", score: nil),
+        ]
+        model.play([makePick("aaaaaaaaaaa", score: nil)], at: 0, mode: .sequential, query: nil)
+        model.inspired.visible = true
+        await eventually { model.inspired.playlist != nil }
+
+        model.inspired.play(at: 1)
+        await eventually { model.player.current?.id == "22222222222" }
+        XCTAssertEqual(api.playInspiredCalls.first, ["Two", "Three", "Four"])
+        XCTAssertEqual(model.player.queue.allIds, ["22222222222", "33333333333", "44444444444"])
+        XCTAssertEqual(model.inspired.playingIndex, 1)
+        XCTAssertEqual(api.inspiredCalls.count, 1, "Playing from the list keeps the list")
+
+        // Near the end of what is queued, the next song is looked up and added.
+        model.player.next()
+        model.player.next()
+        await eventually { model.player.queue.allIds.count == 4 }
+        XCTAssertEqual(model.inspired.playingIndex, 3)
+        XCTAssertEqual(api.playInspiredCalls.last, ["Five"])
+        XCTAssertEqual(model.player.queue.allIds.last, "55555555555")
+        XCTAssertEqual(api.inspiredCalls.count, 1)
+    }
+
+    func testSongWithoutAVideoIsMarkedAndSkipped() async {
+        let (model, api) = makeModel()
+        api.nextInspired = playlist(["One", "Two"])
+        api.inspiredVideos = ["Two": makePick("22222222222", score: nil)]
+        model.play([makePick("aaaaaaaaaaa", score: nil)], at: 0, mode: .sequential, query: nil)
+        model.inspired.visible = true
+        await eventually { model.inspired.playlist != nil }
+        model.inspired.play(at: 0)
+        await eventually { model.player.current?.id == "22222222222" }
+        XCTAssertEqual(model.inspired.unavailable, [0])
+        XCTAssertEqual(model.inspired.playingIndex, 1)
+    }
+}
+
+// MARK: Album colours
+
+final class AlbumPaletteTests: XCTestCase {
+    func testBlueCoverGivesBlueGlow() {
+        // Mostly sky blue with a little warm skin tone, like a portrait against the sky.
+        let pixels = Array(repeating: (0.15, 0.35, 0.85), count: 400) + Array(repeating: (0.85, 0.6, 0.45), count: 120) + Array(repeating: (0.05, 0.05, 0.05), count: 56)
+        let p = AlbumPalette.from(pixels: pixels)
+        XCTAssertFalse(p.isMonochrome)
+        XCTAssertEqual(p.primary.h, 0.62, accuracy: 0.04, "Blue leads")
+        XCTAssertEqual(p.secondary.h, 0.06, accuracy: 0.05, "The warm tone is second")
+    }
+
+    func testBlackAndWhiteCoverStaysGrey() {
+        let pixels = (0..<576).map { i -> (Double, Double, Double) in let v = Double(i % 10) / 10; return (v, v, v) }
+        let p = AlbumPalette.from(pixels: pixels)
+        XCTAssertTrue(p.isMonochrome)
+        XCTAssertLessThan(p.primary.s, 0.05)
+    }
+
+    func testRedsEitherSideOfZeroAverageToRed() {
+        let pixels = Array(repeating: (0.9, 0.1, 0.15), count: 200) + Array(repeating: (0.9, 0.15, 0.1), count: 200)
+        let h = AlbumPalette.from(pixels: pixels).primary.h
+        XCTAssertTrue(h < 0.04 || h > 0.96, "got \(h)")
+    }
+
+    func testOneColourCoverStillHasThreeGlows() {
+        let p = AlbumPalette.from(pixels: Array(repeating: (0.2, 0.7, 0.3), count: 300))
+        XCTAssertNotEqual(p.primary, p.secondary)
+        XCTAssertNotEqual(p.secondary, p.tertiary)
+    }
+}
+
+@MainActor
+final class InspiredContinueTests: XCTestCase {
+    func testWhenTheQueueEndsThePlaylistCarriesOn() async {
+        let api = FakeAPI()
+        let settings = Settings(defaults: UserDefaults(suiteName: "musie-cont-\(UUID().uuidString)")!)
+        Haptics.enabled = false
+        let model = AppModel(api: api, settings: settings, store: LocalStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("musie-cont-\(UUID().uuidString).json")))
+        model.inspired.albumWait = .zero
+        api.nextInspired = InspiredPlaylist(seed: .init(title: "Song aaaaaaaaaaa", artist: "Artist"), name: "Mix", brief: "", songs: [makeSong("One"), makeSong("Two")])
+        api.inspiredVideos = ["One": makePick("11111111111", score: nil), "Two": makePick("22222222222", score: nil)]
+        model.play([makePick("aaaaaaaaaaa", score: nil)], at: 0, mode: .sequential, query: nil)
+        model.inspired.visible = true
+        for _ in 0..<100 where model.inspired.playlist == nil { try? await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.inspired.nextSong?.title, "One", "Up next shows the playlist's first song")
+        model.player.next() // the queue had nothing after this song
+        for _ in 0..<100 where model.player.current?.id != "11111111111" { try? await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.player.current?.id, "11111111111")
+        XCTAssertEqual(model.inspired.nextSong?.title, "Two")
     }
 }

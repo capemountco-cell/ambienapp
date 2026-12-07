@@ -295,7 +295,7 @@ export function scoreSong(query: string, c: Candidate, rank: number): SongScore 
   if (rank === 0) reasons.push("YouTube's top result");
 
   const lowerTitle = c.title.toLowerCase();
-  const official = / - topic$/i.test(c.channel) || /vevo$/i.test(c.channel) || /official (music )?(video|audio|visualizer)/i.test(c.title);
+  const official = / - topic$/i.test(c.channel) || /vevo$/i.test(c.channel) || /official (music )?(video|audio|visualizer)|v[ií]deo oficial|audio oficial/i.test(c.title);
   if (official) {
     score += 10;
     reasons.push("Official upload");
@@ -321,3 +321,261 @@ export function scoreSong(query: string, c: Candidate, rank: number): SongScore 
 
 /** The lowest scorecard score a song search will ever show. */
 export const MIN_SONG_SCORE = 50;
+
+// ---------- Official music: matching YouTube videos to Apple's catalog ----------
+
+/** One song from Apple's iTunes Search API. */
+export type CatalogSong = {
+  trackName: string;
+  artistName: string;
+  collectionName: string;
+  artworkUrl100: string | null;
+  trackTimeMillis: number | null;
+};
+
+export function catalogSongs(raw: unknown): CatalogSong[] {
+  const results = (raw as { results?: unknown[] })?.results;
+  if (!Array.isArray(results)) return [];
+  return results.flatMap((r: any) =>
+    typeof r?.trackName === "string" && typeof r?.artistName === "string"
+      ? [{
+        trackName: r.trackName,
+        artistName: r.artistName,
+        collectionName: typeof r.collectionName === "string" ? r.collectionName : "",
+        artworkUrl100: typeof r.artworkUrl100 === "string" ? r.artworkUrl100 : null,
+        trackTimeMillis: typeof r.trackTimeMillis === "number" ? r.trackTimeMillis : null,
+      }]
+      : []
+  );
+}
+
+const BRACKETS = /\s*[\(\[][^\)\]]*[\)\]]/g;
+
+/** Words for matching: lower case, accents and bracketed parts removed. */
+export function plainWords(text: string): string[] {
+  return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(BRACKETS, " ")
+    .split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+/** Share of `wanted`'s words that appear in `candidate`. */
+export function overlap(wanted: string, candidate: string): number {
+  const w = new Set(plainWords(wanted));
+  if (w.size === 0) return 0;
+  const c = new Set(plainWords(candidate));
+  let hit = 0;
+  for (const x of w) if (c.has(x)) hit++;
+  return hit / w.size;
+}
+
+/** "FUERZA REGIDA - QUE NO QUEDE HUELLA (LIVE SESSION)" on "FUERZA REGIDA" → song and artist guesses. */
+export function guessSongArtist(title: string, channel: string): { song: string; artist: string } {
+  let artist = channel.replace(/\s*-\s*topic$/i, "").replace(/vevo$/i, "").replace(/\s+official$/i, "").trim();
+  let song = title.replace(BRACKETS, "").trim();
+  const dash = song.match(/^(.+?)\s+[-–—|]\s+(.+)$/);
+  if (dash) {
+    artist = dash[1].trim();
+    song = dash[2].trim();
+  }
+  song = song.replace(/\s+(ft\.?|feat\.?|featuring)\s.*$/i, "").replace(/\s*\|.*$/, "").trim();
+  // The lead artist only: "Bad Bunny x Jhay Cortez", "Anuel AA ft De la Rose" → "Bad Bunny", "Anuel AA".
+  artist = artist.replace(/\s+(ft\.?|feat\.?|featuring|x|&|with|y)\s.*$/i, "").replace(/\s*,.*$/, "").trim();
+  return { song, artist };
+}
+
+/** Words that mark a release as a different version of a song. */
+const VERSION = /\b(remix|live|acoustic|instrumental|sped up|slowed|karaoke|cover|a cappella|(?<!(?:album|single|radio|original|explicit|clean) )version)\b/i;
+
+/** A clean song and artist name for display, from Apple's catalog or from an official YouTube upload. */
+export type Release = { song: string; artist: string };
+
+export type OfficialScore = { score: number; match: CatalogSong | null; release: Release | null; reasons: string[] };
+
+const OFFICIAL_TITLE = /official (music )?(video|audio|visualizer|lyric video)|v[ií]deo oficial|audio oficial/i;
+
+/** A video's clean name, when YouTube itself shows it is an official upload (no Apple match needed). */
+function youtubeRelease(c: Candidate): { release: Release; reasons: string[] } | null {
+  const { song, artist } = guessSongArtist(c.title, c.channel);
+  if (!song || !artist) return null;
+  const topic = / - topic$/i.test(c.channel);
+  const vevo = /vevo$/i.test(c.channel);
+  const ownChannel = overlap(artist, c.channel) >= 0.5 || overlap(c.channel.replace(/\s+official$/i, ""), artist) >= 0.5;
+  // The artist's own channel name is cased as the artist writes it ("Bad Bunny", not "BAD BUNNY").
+  const channelName = c.channel.replace(/\s*-\s*topic$/i, "").replace(/\s+official$/i, "").trim();
+  if (topic) return { release: { song, artist: channelName }, reasons: ["Official artist channel (Topic)"] };
+  if (vevo && ownChannel) return { release: { song, artist }, reasons: ["VEVO"] };
+  if (ownChannel && OFFICIAL_TITLE.test(c.title)) return { release: { song, artist: channelName }, reasons: ["Official upload on the artist's channel"] };
+  return null;
+}
+
+/**
+ * How sure Musie is that a video is the official release of a real song, 0–100. It must match a song
+ * in Apple's catalog (title and artist) or be an official upload (Topic, VEVO, or "Official Video" on
+ * the artist's own channel); official channels, titles and a matching length add to the score, and
+ * covers, reactions, edits, fan lyric videos and the like take away.
+ */
+export function officialScore(c: Candidate, catalog: CatalogSong[]): OfficialScore {
+  const { song, artist } = guessSongArtist(c.title, c.channel);
+  const fullTitle = `${c.title} ${c.channel}`;
+  // The title without what follows "|" (often the album name).
+  const mainTitle = c.title.replace(/\s*\|.*$/, "");
+  let best: { fit: number; song: CatalogSong } | null = null;
+  for (const s of catalog) {
+    const titleFit = Math.max(overlap(song, s.trackName), overlap(s.trackName, song), overlap(s.trackName, mainTitle) === 1 ? 1 : 0);
+    const artistFit = Math.max(overlap(s.artistName, fullTitle), overlap(artist, s.artistName));
+    if (titleFit < 0.6 || artistFit < 0.5) continue;
+    // A plain video is never labelled as a remix, live take or other version of the song.
+    const version = s.trackName.match(VERSION);
+    if (version && !new RegExp(`\\b${version[1]}\\b`, "i").test(c.title)) continue;
+    const fit = titleFit * 2 + artistFit;
+    if (!best || fit > best.fit) best = { fit, song: s };
+  }
+  const yt = best ? null : youtubeRelease(c);
+  if (!best && !yt) return { score: 0, match: null, release: null, reasons: ["Not an official release"] };
+
+  const reasons = best ? ["Released song in Apple's catalog"] : yt!.reasons;
+  let score = best ? 55 : 50;
+  if (/ - topic$/i.test(c.channel)) { score += 25; reasons.push("Official artist channel (Topic)"); }
+  if (/vevo$/i.test(c.channel)) { score += 20; reasons.push("VEVO"); }
+  if (OFFICIAL_TITLE.test(c.title)) { score += 15; reasons.push("Official upload"); }
+  const releaseArtist = best ? best.song.artistName : yt!.release.artist;
+  if (overlap(releaseArtist, c.channel) >= 0.5) { score += 10; reasons.push("Uploaded by the artist"); }
+  const ms = best?.song.trackTimeMillis;
+  if (ms && c.durationSeconds !== null && Math.abs(ms / 1000 - c.durationSeconds) <= 20) { score += 10; reasons.push("Same length as the release"); }
+  const lowerTitle = c.title.toLowerCase();
+  const releaseTitle = (best ? best.song.trackName : yt!.release.song).toLowerCase();
+  for (const p of PENALTIES) {
+    if (p.pattern.test(lowerTitle) && !p.pattern.test(releaseTitle)) { score -= p.points; reasons.push(p.reason); }
+  }
+  if (/\b(lyrics?|letra)\b/.test(lowerTitle) && !/official|oficial/.test(lowerTitle)) { score -= 20; reasons.push("Fan lyric video"); }
+  if (c.durationSeconds !== null && !isSongLength(c.durationSeconds)) { score -= 25; reasons.push("Not song length"); }
+  const release = best ? { song: best.song.trackName, artist: best.song.artistName } : yt!.release;
+  return { score: Math.max(0, Math.min(100, score)), match: best?.song ?? null, release, reasons: [...new Set(reasons)] };
+}
+
+/** The lowest official-music score a video needs to be shown at all. */
+export const MIN_OFFICIAL_SCORE = 60;
+
+/** Apple's cover at a size that looks sharp on a phone. */
+export function bigArtwork(url: string | null): string | null {
+  return url ? url.replace(/\/\d+x\d+bb\./, "/600x600bb.") : null;
+}
+
+// ---------- "Inspired by": a playlist curated from the song that's playing ----------
+
+export type InspiredSong = { title: string; artist: string; year: number | null; album: string | null; artworkUrl: string | null };
+export type InspiredPlaylist = { seed: { title: string; artist: string }; name: string; brief: string; songs: InspiredSong[] };
+
+export const INSPIRED_PROMPT = `You are a music curator who builds playlists inspired by one song.
+
+First write the brief: one prompt, in exactly this style and length, for the song you are given (pick its real genre, era, themes, sound and peers):
+"Create a pop playlist inspired by NSYNC's "Bye Bye Bye" — focus on early 2000s high-energy pop with breakup themes, danceable beats, and iconic boy/girl group energy. Include artists like Backstreet Boys, Britney Spears, Destiny's Child, Christina Aguilera, and Justin Timberlake. Prioritize empowering, catchy songs that were hits between 1999 and 2005."
+
+Then follow your brief exactly and pick 20 songs:
+- Real, released songs only, with their official title and the main credited artist as streaming services list them. Never invent a song.
+- Studio versions: no live (en vivo), remix, sped up, cover or karaoke versions.
+- Not the song you were given. At most one more song by its artist, and at most two songs by any one artist.
+- Mostly well-known hits that match the brief, plus a few deeper cuts that fit the same sound.
+- Keep the songs' language and region close to the given song's (a corrido playlist stays regional Mexican, K-pop stays K-pop).
+- Order them so the playlist flows, starting with the closest match.
+Also give the playlist a short name (2-5 words, no quotes, no song title).`;
+
+export const INSPIRED_SCHEMA = {
+  name: "inspired_playlist",
+  strict: true,
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["brief", "name", "songs"],
+    properties: {
+      brief: { type: "string" },
+      name: { type: "string" },
+      songs: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["title", "artist", "year"],
+          properties: { title: { type: "string" }, artist: { type: "string" }, year: { type: "integer" } },
+        },
+      },
+    },
+  },
+};
+
+/** Cleans the AI's playlist: drops the seed song, blanks and repeats, keeps at most two per artist and 20 in all. */
+export function sanitizeInspired(raw: unknown, seed: { title: string; artist: string }): InspiredPlaylist {
+  const r = (raw ?? {}) as { brief?: unknown; name?: unknown; songs?: unknown };
+  const seedKey = plainWords(seed.title).join(" ");
+  const seen = new Set<string>();
+  const perArtist = new Map<string, number>();
+  const songs: InspiredSong[] = [];
+  for (const s of Array.isArray(r.songs) ? r.songs : []) {
+    const title = cleanText((s as any)?.title, 100).replace(/^["“]|["”]$/g, "");
+    const artist = cleanText((s as any)?.artist, 80);
+    if (!title || !artist) continue;
+    const titleKey = plainWords(title).join(" ");
+    if (!titleKey || (titleKey === seedKey && overlap(seed.artist, artist) >= 0.5)) continue;
+    const key = `${titleKey}|${plainWords(artist).join(" ")}`;
+    if (seen.has(key)) continue;
+    const artistKey = plainWords(artist).join(" ");
+    if ((perArtist.get(artistKey) ?? 0) >= 2) continue;
+    seen.add(key);
+    perArtist.set(artistKey, (perArtist.get(artistKey) ?? 0) + 1);
+    const year = Number((s as any)?.year);
+    songs.push({ title, artist, year: Number.isInteger(year) && year > 1900 && year < 2100 ? year : null, album: null, artworkUrl: null });
+    if (songs.length >= 20) break;
+  }
+  const name = cleanText(r.name, 40).replace(/^["“]|["”]$/g, "") || `Inspired by ${seed.title}`;
+  return { seed, name, brief: cleanText(r.brief, 500), songs };
+}
+
+/**
+ * A video a label posted for the song that was asked for ("Junior H - Culpable [Official Video]" on
+ * Rancho Humilde): official title, the asked-for artist in the title, the asked-for song.
+ */
+export function labelRelease(c: Candidate, wanted: { title: string; artist: string }): Release | null {
+  if (!OFFICIAL_TITLE.test(c.title) || !isSongLength(c.durationSeconds)) return null;
+  const { song, artist } = guessSongArtist(c.title, c.channel);
+  if (overlap(wanted.artist, artist) < 0.5 && overlap(artist, wanted.artist) < 0.5) return null;
+  if (Math.max(overlap(wanted.title, song), overlap(song, wanted.title)) < 0.6) return null;
+  return { song: wanted.title, artist: wanted.artist };
+}
+
+const LIVE_OR_EDIT = /\b(remix|live|en vivo|ao vivo|en directo|acoustic|ac[uú]stic[oa]|instrumental|sped up|slowed|karaoke)\b/i;
+
+/**
+ * The playlist to show: songs Apple's catalog confirmed (the AI sometimes invents a song or credits
+ * the wrong artist), up to 15. If too few were confirmed, unconfirmed ones fill in after them.
+ */
+export function keepVerified<T>(songs: T[], verified: boolean[], max = 15, enough = 8): T[] {
+  const yes = songs.filter((_, i) => verified[i]);
+  if (yes.length >= enough) return yes.slice(0, max);
+  return [...yes, ...songs.filter((_, i) => !verified[i])].slice(0, max);
+}
+
+/** Words every other band name has ("Grupo", "Banda", "Los"), which say nothing about who it is. */
+const GENERIC_ARTIST_WORDS = new Set(["grupo", "banda", "los", "las", "la", "el", "the", "de", "del", "y", "and", "band", "conjunto", "sus", "feat", "ft", "with", "x"]);
+
+/** Share of `wanted`'s distinctive artist words that appear in `candidate`. */
+export function artistOverlap(wanted: string, candidate: string): number {
+  const w = new Set(plainWords(wanted).filter((x) => !GENERIC_ARTIST_WORDS.has(x)));
+  if (w.size === 0) return overlap(wanted, candidate);
+  const c = new Set(plainWords(candidate));
+  let hit = 0;
+  for (const x of w) if (c.has(x)) hit++;
+  return hit / w.size;
+}
+
+/** Apple's best entry for a song the AI named: the same title and artist, original versions first. */
+export function catalogMatch(song: { title: string; artist: string }, catalog: CatalogSong[]): CatalogSong | null {
+  let best: { s: CatalogSong; fit: number } | null = null;
+  for (const s of catalog) {
+    const titleFit = Math.max(overlap(song.title, s.trackName), overlap(s.trackName, song.title));
+    const artistFit = Math.max(artistOverlap(song.artist, s.artistName), artistOverlap(s.artistName, song.artist));
+    if (titleFit < 0.6 || artistFit < 0.5) continue;
+    const versioned = LIVE_OR_EDIT.test(s.trackName) && !LIVE_OR_EDIT.test(song.title);
+    const fit = titleFit + artistFit - (versioned ? 1 : 0);
+    if (!best || fit > best.fit) best = { s, fit };
+  }
+  return best && best.fit >= 1.1 ? best.s : null;
+}

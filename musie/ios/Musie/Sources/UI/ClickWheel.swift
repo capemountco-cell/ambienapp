@@ -10,8 +10,13 @@ struct ClickWheel: View {
     var onMenu: () -> Void
     var onNext: () -> Void
     var onPrevious: () -> Void
+    /// ⏮ (-1) or ⏭ (+1) held down: rewind or fast-forward until released.
+    var onScanBegin: (Int) -> Void = { _ in }
+    var onScanEnd: () -> Void = {}
     var onPlayPause: () -> Void
     var onSelect: () -> Void
+    /// The song's accent colour, for the pressed labels and the scroll arc.
+    var tint: Color = .white
 
     @State private var lastAngle: Double?
     @State private var accumulator = StepAccumulator(degreesPerStep: 18)
@@ -20,6 +25,8 @@ struct ClickWheel: View {
     @State private var centerPressed = false
     /// Where the thumb is on the ring while scrolling, for the violet arc that follows it.
     @State private var arcAngle: Double?
+    @State private var holdTask: Task<Void, Never>?
+    @State private var scanning = false
 
     /// Length of the scroll arc as a fraction of the circle (about 25°).
     private static let arcLength = 0.07
@@ -37,12 +44,14 @@ struct ClickWheel: View {
     }
 
     private var ring: some View {
+        // Frosted glass over the album-coloured body: the colours show through, softened.
         Circle()
-            .fill(LinearGradient(colors: [Theme.wheelTop, Theme.wheelBottom], startPoint: .top, endPoint: .bottom))
-            .overlay(Circle().stroke(Theme.wheelEdge, lineWidth: 1))
+            .fill(.ultraThinMaterial)
+            .overlay(Circle().fill(LinearGradient(colors: [.white.opacity(0.10), .white.opacity(0.03)], startPoint: .top, endPoint: .bottom)))
+            .overlay(Circle().strokeBorder(LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.06)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
             .overlay(zoneHighlight)
             .overlay(scrollArc)
-            .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
+            .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
             .contentShape(Circle())
             .gesture(dragGesture)
             .accessibilityElement()
@@ -62,7 +71,7 @@ struct ClickWheel: View {
         if let zone = pressedZone, let angle = Self.angle(for: zone) {
             Circle()
                 .trim(from: 0, to: 0.25)
-                .stroke(Theme.selectionBottom.opacity(0.12), lineWidth: radius - centerDiameter / 2)
+                .stroke(tint.opacity(0.14), lineWidth: radius - centerDiameter / 2)
                 .rotationEffect(.degrees(angle - 90 - 45))
                 .padding((radius - centerDiameter / 2) / 2)
                 .allowsHitTesting(false)
@@ -72,7 +81,7 @@ struct ClickWheel: View {
     private var scrollArc: some View {
         Circle()
             .trim(from: 0, to: Self.arcLength)
-            .stroke(Theme.selectionTop.opacity(0.9), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+            .stroke(tint.opacity(0.9), style: StrokeStyle(lineWidth: 5, lineCap: .round))
             .frame(width: diameter * 0.8, height: diameter * 0.8)
             // Trim starts at 3 o'clock; WheelMath's 0° is 12 o'clock. Centre the arc on the thumb.
             .rotationEffect(.degrees((arcAngle ?? 0) - 90 - Self.arcLength * 180))
@@ -82,7 +91,7 @@ struct ClickWheel: View {
     }
 
     private func labelColor(_ zone: WheelZone) -> Color {
-        pressedZone == zone ? Theme.selectionBottom : Theme.wheelLabel
+        pressedZone == zone ? tint : .white.opacity(0.72)
     }
 
     private static func angle(for zone: WheelZone) -> Double? {
@@ -123,17 +132,18 @@ struct ClickWheel: View {
 
     private var centerButton: some View {
         Circle()
-            .fill(LinearGradient(colors: centerPressed ? [Theme.centerBottom, Theme.centerTop] : [Theme.centerTop, Theme.centerBottom], startPoint: .top, endPoint: .bottom))
-            .overlay(Circle().stroke(Theme.wheelEdge, lineWidth: 1))
+            .fill(.black.opacity(centerPressed ? 0.42 : 0.30))
+            .overlay(Circle().fill(LinearGradient(colors: [.white.opacity(centerPressed ? 0.02 : 0.08), .clear], startPoint: .top, endPoint: .bottom)))
+            .overlay(Circle().strokeBorder(LinearGradient(colors: [.white.opacity(0.22), .white.opacity(0.05)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
             .overlay(
                 // Inner shadow while held, so the button looks pushed in.
                 Circle()
-                    .stroke(Color.black.opacity(centerPressed ? 0.16 : 0), lineWidth: 5)
+                    .stroke(Color.black.opacity(centerPressed ? 0.35 : 0), lineWidth: 5)
                     .blur(radius: 3)
                     .offset(y: 1.5)
                     .mask(Circle())
             )
-            .shadow(color: .black.opacity(centerPressed ? 0.02 : 0.10), radius: 2, y: 1)
+            .shadow(color: .black.opacity(centerPressed ? 0.05 : 0.25), radius: 4, y: 2)
             .frame(width: centerDiameter, height: centerDiameter)
             .scaleEffect(centerPressed ? 0.95 : 1)
             .animation(.easeOut(duration: 0.08), value: centerPressed)
@@ -169,6 +179,33 @@ struct ClickWheel: View {
         }
     }
 
+    /// Holding ⏮ or ⏭ for half a second starts rewinding or fast-forwarding.
+    private func startHold(for zone: WheelZone?) {
+        holdTask?.cancel()
+        let direction: Int
+        switch zone {
+        case .next: direction = 1
+        case .previous: direction = -1
+        default: return
+        }
+        holdTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled, lastAngle != nil, travelled <= 12 else { return }
+            scanning = true
+            Haptics.press()
+            onScanBegin(direction)
+        }
+    }
+
+    private func stopHold() {
+        holdTask?.cancel()
+        holdTask = nil
+        if scanning {
+            scanning = false
+            onScanEnd()
+        }
+    }
+
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
@@ -180,6 +217,7 @@ struct ClickWheel: View {
                     lastAngle = WheelMath.angle(of: value.startLocation, center: center)
                     pressedZone = WheelMath.zone(of: value.startLocation, center: center, outerRadius: Double(radius), innerRadius: Double(centerDiameter / 2))
                     Haptics.prepare()
+                    startHold(for: pressedZone)
                 }
                 let angle = WheelMath.angle(of: value.location, center: center)
                 // Ignore the jitter right at the hub where angles are unstable.
@@ -190,16 +228,22 @@ struct ClickWheel: View {
                 if travelled > 12 {
                     pressedZone = nil
                     arcAngle = angle
+                    stopHold()
                 }
+                if scanning { return }
                 let steps = accumulator.add(delta)
                 if steps != 0 { onScroll(steps) }
             }
             .onEnded { value in
+                let wasScanning = scanning
+                stopHold()
                 defer {
                     lastAngle = nil
                     pressedZone = nil
                     arcAngle = nil
                 }
+                // A held ⏮ / ⏭ already rewound or fast-forwarded; releasing it isn't a tap.
+                if wasScanning { return }
                 let moved = hypot(value.translation.width, value.translation.height)
                 guard travelled < 12, moved < 14 else { return }
                 let center = CGPoint(x: radius, y: radius)

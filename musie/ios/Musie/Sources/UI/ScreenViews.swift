@@ -9,8 +9,13 @@ struct DeviceScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TitleBar(title: model.screen.title, isHome: model.screen == .main, state: player.state, hasTrack: player.current != nil)
-            if player.current != nil {
+            if let pick = player.current, model.screen != .nowPlaying {
+                // In the menus the song keeps playing; the title bar carries it so the list gets the screen.
+                NowPlayingBar(pick: pick, player: player, showVideo: model.settings.showVideo) { model.showNowPlaying() }
+            } else {
+                TitleBar(title: model.screen.title, isHome: model.screen == .main, state: player.state, hasTrack: player.current != nil)
+            }
+            if player.current != nil, model.screen == .nowPlaying, model.settings.showVideo {
                 PlayerDock(player: player) { model.player.stop() }
             }
             ZStack {
@@ -21,6 +26,16 @@ struct DeviceScreen: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottom) { ToastView(model: model, player: player) }
+        }
+        .background(alignment: .topLeading) {
+            // With video off the player still has to live in the window to keep playing: keep it tiny and out of sight.
+            if player.current != nil, !model.settings.showVideo {
+                YouTubePlayerView(webView: player.webView)
+                    .frame(width: 2, height: 2)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
         .background(Theme.screen)
         .clipShape(RoundedRectangle(cornerRadius: Theme.screenCorner, style: .continuous))
@@ -85,6 +100,103 @@ struct TitleBar: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.18)).frame(height: 0.5) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The title bar while a song plays and you're in a menu: a small live video, then the song and
+/// artist, scrolling when they don't fit. Tapping it opens Now Playing.
+struct NowPlayingBar: View {
+    let pick: Pick
+    @ObservedObject var player: PlayerController
+    let showVideo: Bool
+    var onOpen: () -> Void
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: 8) {
+                if showVideo {
+                    YouTubePlayerView(webView: player.webView)
+                        .frame(width: 46, height: 26)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .allowsHitTesting(false)
+                } else {
+                    AlbumCover(url: player.album?.artworkURL ?? pick.track.thumbnailUrl.flatMap(URL.init(string:)), size: 28, corner: 4)
+                }
+                MarqueeText(title: player.album?.title ?? pick.track.title, artist: player.album?.artist ?? AlbumMatch.cleanArtist(pick.track.channel))
+                    .frame(maxWidth: .infinity)
+                Image(systemName: player.state == .playing ? "play.fill" : "pause.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .frame(width: 16)
+            }
+            .foregroundStyle(Theme.titleText)
+            .padding(.horizontal, 8)
+            .frame(height: Theme.titleBarHeight + 8)
+            .background(LinearGradient(colors: [Theme.titleBarTop, Theme.titleBarBottom], startPoint: .top, endPoint: .bottom))
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.18)).frame(height: 0.5) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Now playing: \(player.album?.title ?? pick.track.title) by \(player.album?.artist ?? AlbumMatch.cleanArtist(pick.track.channel))")
+        .accessibilityHint("Opens Now Playing")
+    }
+}
+
+/// A square album cover that fills its box; a note on a gradient while it loads or when there's none.
+struct AlbumCover: View {
+    let url: URL?
+    let size: CGFloat
+    let corner: CGFloat
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: corner, style: .continuous).fill(Theme.selectionGradient)
+            Image(systemName: "music.note")
+                .font(.system(size: size * 0.4, weight: .bold))
+                .foregroundStyle(.white.opacity(0.85))
+            if let url {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    }
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .accessibilityLabel("Album cover")
+    }
+}
+
+/// Song and artist on one line; scrolls slowly when it's wider than the bar.
+struct MarqueeText: View {
+    let title: String
+    let artist: String
+    @State private var textWidth: CGFloat = 0
+    private let gap: CGFloat = 36
+    private let speed: CGFloat = 28
+
+    var body: some View {
+        GeometryReader { geo in
+            let overflow = textWidth > geo.size.width
+            TimelineView(.animation(paused: !overflow)) { context in
+                let cycle = textWidth + gap
+                let travelled = CGFloat(context.date.timeIntervalSinceReferenceDate) * speed
+                HStack(spacing: gap) {
+                    label.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 }
+                    if overflow { label }
+                }
+                .offset(x: overflow && cycle > 0 ? -travelled.truncatingRemainder(dividingBy: cycle) : 0)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: overflow ? .leading : .center)
+            }
+        }
+        .clipped()
+        .accessibilityHidden(true)
+    }
+
+    private var label: some View {
+        (Text(title).font(.system(size: 14, weight: .bold)) + Text("  ·  \(artist)").font(.system(size: 14)))
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
@@ -279,65 +391,84 @@ struct ScoreBadge: View {
 struct NowPlayingDetail: View {
     @ObservedObject var model: AppModel
     @ObservedObject var player: PlayerController
+    /// Colours from the cover, which tint the whole screen.
+    private var palette: AlbumPalette { player.palette ?? .neutral }
+
+    private var artworkURL: URL? {
+        player.album?.artworkURL ?? player.current?.track.thumbnailUrl.flatMap(URL.init(string:))
+    }
 
     var body: some View {
         if let pick = player.current {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .top, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(pick.track.title)
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(Theme.rowText)
-                                .lineLimit(2)
-                            Text(pick.track.channel)
-                                .font(.system(size: 13))
-                                .foregroundStyle(Theme.rowSubtext)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    ProgressBar(current: player.currentTime, duration: player.duration)
-                    if let next = player.upNext {
-                        HStack(spacing: 6) {
-                            Text("Up next")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(Theme.rowSubtext)
-                            Text(next.track.title)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.rowText)
-                                .lineLimit(1)
+                    if model.settings.showVideo {
+                        HStack(alignment: .top, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(player.album?.title ?? pick.track.title)
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(Theme.rowText)
+                                    .lineLimit(2)
+                                Text(player.album?.artist ?? AlbumMatch.cleanArtist(pick.track.channel))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.rowSubtext)
+                                    .lineLimit(1)
+                            }
                             Spacer(minLength: 0)
                         }
+                    } else {
+                        // Like a music app: the album cover, then song, artist and album.
+                        VStack(spacing: 3) {
+                            AlbumCover(url: artworkURL, size: 176, corner: 12)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(LinearGradient(colors: [palette.glow1, palette.glow2], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.5)
+                                )
+                                .shadow(color: palette.glow1.opacity(0.55), radius: 26, y: 8)
+                                .padding(.bottom, 8)
+                            Text(player.album?.title ?? pick.track.title)
+                                .font(.system(size: 18, weight: .heavy))
+                                .foregroundStyle(Theme.rowText)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                            Text(player.album?.artist ?? AlbumMatch.cleanArtist(pick.track.channel))
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(palette.accent)
+                                .lineLimit(1)
+                            if let album = player.album?.album, !album.isEmpty {
+                                Text(album)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.rowSubtext)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    ProgressBar(current: player.currentTime, duration: player.duration, fill: LinearGradient(colors: [palette.accent, palette.glow1], startPoint: .leading, endPoint: .trailing))
+                    if let next = player.upNext {
+                        UpNextLine(title: next.track.title)
                     } else if player.isRefilling {
                         Text("Finding the next pick…").font(.system(size: 12)).foregroundStyle(Theme.rowSubtext)
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        // Nothing left in the queue: the AI playlist carries on.
+                        InspiredUpNext(inspired: model.inspired)
                     }
-                    Button {
-                        model.continueInYouTube(pick)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "pip.enter")
-                            Text("Continue in YouTube")
-                                .font(.system(size: 13, weight: .semibold))
-                            Spacer(minLength: 0)
-                            Text("background · PiP")
-                                .font(.system(size: 11))
-                                .opacity(0.85)
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .frame(height: 34)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.selectionGradient))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Opens this song in the YouTube app at the same moment")
                     Text("Scroll the wheel to scrub · centre for song info")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.rowSubtext)
+                    InspiredSection(inspired: model.inspired, accent: palette.accent)
+                        .padding(.top, 6)
                 }
                 .padding(12)
             }
             .scrollIndicators(.hidden)
+            .background(AlbumBackdrop(palette: palette))
+            // Light text on the dark, album-coloured screen.
+            .environment(\.colorScheme, .dark)
+            .animation(.easeInOut(duration: 1.2), value: player.palette)
+            .onAppear { model.inspired.visible = true }
+            .onDisappear { model.inspired.visible = false }
         } else {
             VStack(spacing: 6) {
                 Image(systemName: "music.note")
@@ -353,17 +484,177 @@ struct NowPlayingDetail: View {
     }
 }
 
+/// "Inspired by": a playlist the AI curates from the song that's playing, with Apple's covers.
+/// Tap a song to play it; the songs after it follow.
+struct InspiredSection: View {
+    @ObservedObject var inspired: InspiredModel
+    var accent: Color = Theme.selectionBottom
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let list = inspired.playlist, !list.songs.isEmpty {
+                if let failed = inspired.failed {
+                    Text(failed).font(.system(size: 11)).foregroundStyle(.red)
+                }
+                VStack(spacing: 0) {
+                    ForEach(Array(list.songs.enumerated()), id: \.element.id) { i, song in
+                        InspiredRow(
+                            number: i + 1,
+                            song: song,
+                            isPlaying: inspired.playingIndex == i,
+                            isStarting: inspired.starting == i,
+                            isUnavailable: inspired.unavailable.contains(i),
+                            accent: accent
+                        ) {
+                            Haptics.select()
+                            inspired.play(at: i)
+                        }
+                        if i < list.songs.count - 1 {
+                            Divider().overlay(Theme.divider).padding(.leading, 52)
+                        }
+                    }
+                }
+            } else if inspired.loading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Curating a playlist from this song…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.rowSubtext)
+                }
+                ForEach(0..<5, id: \.self) { _ in
+                    HStack(spacing: 10) {
+                        RoundedRectangle(cornerRadius: 5).fill(Theme.divider).frame(width: 40, height: 40)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Capsule().fill(Theme.divider).frame(width: 130, height: 9)
+                            Capsule().fill(Theme.divider).frame(width: 80, height: 8)
+                        }
+                    }
+                    .redacted(reason: .placeholder)
+                }
+            } else if let failed = inspired.failed {
+                Text(failed).font(.system(size: 12)).foregroundStyle(Theme.rowSubtext)
+                Button("Try again") { inspired.refresh() }
+                    .font(.system(size: 12, weight: .semibold))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// "Up next" when the queue is used up: the playlist song that will play.
+struct InspiredUpNext: View {
+    @ObservedObject var inspired: InspiredModel
+
+    var body: some View {
+        if let song = inspired.nextSong {
+            UpNextLine(title: song.title)
+        }
+    }
+}
+
+/// "Up next  <song>", centred like the playlist header below it.
+struct UpNextLine: View {
+    let title: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Up next")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(Theme.rowSubtext)
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.rowText)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+struct InspiredRow: View {
+    let number: Int
+    let song: InspiredSong
+    let isPlaying: Bool
+    let isStarting: Bool
+    let isUnavailable: Bool
+    var accent: Color = Theme.selectionBottom
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                ZStack {
+                    AlbumCover(url: song.artworkUrl.flatMap(URL.init(string:)), size: 40, corner: 5)
+                    if isPlaying || isStarting {
+                        RoundedRectangle(cornerRadius: 5).fill(.black.opacity(0.45))
+                        if isStarting {
+                            ProgressView().tint(.white).controlSize(.small)
+                        } else {
+                            Image(systemName: "speaker.wave.2.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                }
+                .frame(width: 40, height: 40)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(song.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isPlaying ? accent : Theme.rowText)
+                        .lineLimit(1)
+                    Text([song.artist, song.year.map(String.init)].compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.rowSubtext)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if isUnavailable {
+                    Text("No video")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.rowSubtext)
+                }
+            }
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+            .opacity(isUnavailable ? 0.45 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(isUnavailable)
+        .accessibilityLabel("\(song.title) by \(song.artist)")
+        .accessibilityHint("Plays this song, then the rest of the playlist")
+    }
+}
+
+/// The Now Playing backdrop: a dark ground lit by the cover's colours, a main glow from the top and
+/// softer ones from the bottom corners.
+struct AlbumBackdrop: View {
+    let palette: AlbumPalette
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            ZStack {
+                palette.base
+                RadialGradient(colors: [palette.glow1.opacity(0.85), palette.glow1.opacity(0)], center: UnitPoint(x: 0.5, y: -0.05), startRadius: 0, endRadius: max(w, h) * 0.62)
+                RadialGradient(colors: [palette.glow2.opacity(0.5), palette.glow2.opacity(0)], center: UnitPoint(x: 1.05, y: 0.72), startRadius: 0, endRadius: w * 0.85)
+                RadialGradient(colors: [palette.glow3.opacity(0.45), palette.glow3.opacity(0)], center: UnitPoint(x: -0.05, y: 1.02), startRadius: 0, endRadius: w * 0.8)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 struct ProgressBar: View {
     let current: Double
     let duration: Double
+    var fill = Theme.selectionGradient
 
     var body: some View {
         VStack(spacing: 3) {
             GeometryReader { geo in
                 let fraction = duration > 0 ? min(1, max(0, current / duration)) : 0
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.divider)
-                    Capsule().fill(Theme.selectionGradient).frame(width: geo.size.width * fraction)
+                    Capsule().fill(.white.opacity(0.18))
+                    Capsule().fill(fill).frame(width: geo.size.width * fraction)
                 }
             }
             .frame(height: 6)

@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import SwiftUI
 import WebKit
@@ -6,8 +7,9 @@ enum PlaybackState: Equatable {
     case idle, loading, playing, paused, buffering, ended
 }
 
-/// Drives YouTube's official IFrame player inside a WKWebView. The player is always on screen
-/// while a song is loaded (see PlayerDock); Musie never extracts streams or plays hidden audio.
+/// Drives YouTube's official IFrame player inside a WKWebView. The full player shows on Now
+/// Playing and a small one in the title bar elsewhere. Playback carries on when the app goes to
+/// the background or the phone locks. Musie never extracts streams.
 /// Auto-play-next loads the next video into the same embedded player when the current one ends.
 @MainActor
 final class PlayerController: NSObject, ObservableObject {
@@ -17,6 +19,11 @@ final class PlayerController: NSObject, ObservableObject {
     @Published private(set) var duration: Double = 0
     @Published private(set) var isRefilling = false
     @Published var notice: String?
+    /// Apple's catalog entry for the current song (cover, clean title, artist, album), once found.
+    @Published private(set) var album: AlbumInfo?
+    /// Colours from the current song's cover, which tint the whole app. Nil: plain black.
+    @Published private(set) var palette: AlbumPalette?
+    private let albums = AlbumLookup()
 
     let webView: WKWebView
     private let api: MusieAPI
@@ -26,6 +33,8 @@ final class PlayerController: NSObject, ObservableObject {
     private var prefetchTask: Task<Void, Never>?
     /// Called whenever the queue changes, so the app can persist it.
     var onQueueChange: ((PlayQueue) -> Void)?
+    /// Called when the queue runs out; returns true if it started something else to play.
+    var onQueueEnd: (() -> Bool)?
 
     var current: Pick? { queue.current }
     var upNext: Pick? { queue.upNext(threshold: settings.autoplay ? settings.threshold : 0) }
@@ -36,7 +45,10 @@ final class PlayerController: NSObject, ObservableObject {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.allowsPictureInPictureMediaPlayback = false
+        config.allowsPictureInPictureMediaPlayback = true
+        // The page (and YouTube's frame inside it) always believes it's visible, so the player
+        // doesn't pause itself when the app goes to the background or the screen locks.
+        config.userContentController.addUserScript(WKUserScript(source: YouTubeEmbed.keepVisibleScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 200), configuration: config)
         super.init()
         webView.isOpaque = false
@@ -45,6 +57,49 @@ final class PlayerController: NSObject, ObservableObject {
         webView.scrollView.bounces = false
         config.userContentController.add(WeakMessageHandler(self), name: "musie")
         webView.loadHTMLString(YouTubeEmbed.html(origin: YouTubeEmbed.origin), baseURL: URL(string: YouTubeEmbed.origin))
+        startBackgroundAudio()
+    }
+
+    // MARK: Background playback
+
+    private var wasPlayingWhenBackgrounded = false
+
+    private func startBackgroundAudio() {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.didEnterBackground() }
+        }
+        center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.willEnterForeground() }
+        }
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let ended = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.ended.rawValue
+            let resume = ((note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0) & AVAudioSession.InterruptionOptions.shouldResume.rawValue != 0
+            MainActor.assumeIsolated { if ended && resume { self?.resumeIfNeeded(force: true) } }
+        }
+    }
+
+    private func didEnterBackground() {
+        wasPlayingWhenBackgrounded = state == .playing || state == .buffering || state == .loading
+        guard wasPlayingWhenBackgrounded else { return }
+        try? AVAudioSession.sharedInstance().setActive(true)
+        // iOS may pause web video as the app leaves the screen; nudge it back to playing.
+        for delay in [0.3, 1.0, 2.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.resumeIfNeeded(force: false) }
+        }
+    }
+
+    private func willEnterForeground() {
+        if wasPlayingWhenBackgrounded { resumeIfNeeded(force: false) }
+        wasPlayingWhenBackgrounded = false
+    }
+
+    private func resumeIfNeeded(force: Bool) {
+        guard current != nil, force || wasPlayingWhenBackgrounded else { return }
+        guard state != .playing else { return }
+        js("player && player.playVideo && player.playVideo()")
     }
 
     // MARK: Queue control
@@ -57,12 +112,23 @@ final class PlayerController: NSObject, ObservableObject {
         startCurrent(autoplay: true)
     }
 
+    /// Adds songs to the end of the queue. If the queue had already run out, the first new one starts.
+    func append(_ picks: [Pick]) {
+        guard !picks.isEmpty, current != nil else { return }
+        var q = queue
+        let added = q.append(picks)
+        queue = q
+        onQueueChange?(q)
+        if added > 0, state == .ended { advance(userInitiated: false) }
+    }
+
     /// Brings back the queue saved at the last launch, cued but not playing.
     func restore(_ saved: PlayQueue) {
         guard saved.current != nil else { return }
         queue = saved
         state = .paused
         load(videoId: saved.current!.id, autoplay: false)
+        loadArtwork(for: saved.current!)
     }
 
     func togglePlayPause() {
@@ -97,14 +163,72 @@ final class PlayerController: NSObject, ObservableObject {
         }
     }
 
+    // MARK: Seeking
+
+    private var scrubber = Scrubber()
+    private var commitTask: Task<Void, Never>?
+    private var scanTask: Task<Void, Never>?
+
+    /// The wheel on Now Playing: moves the time on screen at once, seeks once the wheel stops.
+    func scrub(steps: Int) {
+        guard current != nil, duration > 0 else { return }
+        currentTime = scrubber.step(steps, current: currentTime, duration: duration)
+        scheduleCommit(after: 0.3)
+    }
+
+    /// Held ⏮ (-1) or ⏭ (+1): rewinds or fast-forwards, faster the longer it's held, like an iPod.
+    func beginScan(_ direction: Int) {
+        guard current != nil, duration > 0, direction != 0 else { return }
+        scanTask?.cancel()
+        commitTask?.cancel()
+        scanTask = Task { [weak self] in
+            var ticks = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                let speed: Double = ticks < 8 ? 2 : ticks < 20 ? 4 : 8
+                self.currentTime = self.scrubber.move(by: Double(direction) * speed, current: self.currentTime, duration: self.duration)
+                if ticks % 2 == 0 { Haptics.tick() }
+                ticks += 1
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+        }
+    }
+
+    func endScan() {
+        scanTask?.cancel()
+        scanTask = nil
+        commitSeek()
+    }
+
     func seek(by seconds: Double) {
         guard current != nil, duration > 0 else { return }
-        seek(to: min(max(0, currentTime + seconds), max(0, duration - 1)))
+        currentTime = scrubber.move(by: seconds, current: currentTime, duration: duration)
+        commitSeek()
     }
 
     func seek(to seconds: Double) {
+        commitTask?.cancel()
+        scrubber.reset()
         currentTime = seconds
-        js("player && player.seekTo && player.seekTo(\(seconds), true)")
+        _ = scrubber.move(by: 0, current: seconds, duration: max(duration, seconds + 1))
+        commitSeek()
+    }
+
+    private func scheduleCommit(after delay: Double) {
+        commitTask?.cancel()
+        commitTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.commitSeek()
+        }
+    }
+
+    private func commitSeek() {
+        commitTask?.cancel()
+        commitTask = nil
+        guard let t = scrubber.commit() else { return }
+        currentTime = t
+        js("player && player.seekTo && player.seekTo(\(t), true)")
     }
 
     func stop() {
@@ -114,6 +238,7 @@ final class PlayerController: NSObject, ObservableObject {
         state = .idle
         currentTime = 0
         duration = 0
+        palette = nil
         onQueueChange?(queue)
     }
 
@@ -130,6 +255,7 @@ final class PlayerController: NSObject, ObservableObject {
         case .refill:
             Task { await refillThenAdvance() }
         case .end:
+            if onQueueEnd?() == true { return }
             state = .ended
             notice = "That's the end of the queue."
         }
@@ -181,10 +307,15 @@ final class PlayerController: NSObject, ObservableObject {
 
     private func startCurrent(autoplay: Bool, logPlay: Bool = true) {
         guard let pick = current else { return }
+        scanTask?.cancel()
+        commitTask?.cancel()
+        scrubber.reset()
         currentTime = 0
         duration = Double(pick.track.durationSeconds ?? 0)
         state = .loading
         notice = nil
+        album = nil
+        loadArtwork(for: pick)
         load(videoId: pick.id, autoplay: autoplay)
         onQueueChange?(queue)
         if logPlay {
@@ -193,6 +324,24 @@ final class PlayerController: NSObject, ObservableObject {
             Task { try? await api.logPlay(pick, query: query) }
         }
         prefetchIfNeeded()
+    }
+
+    /// Apple's catalog entry and the cover's colours for `pick`. The video's thumbnail tints the
+    /// app at once; Apple's cover, when found, refines it.
+    private func loadArtwork(for pick: Pick) {
+        let albums = self.albums
+        Task { [weak self] in
+            await self?.loadPalette(from: pick.track.thumbnailUrl.flatMap(URL.init(string:)), for: pick)
+            let info = await albums.info(for: pick.track)
+            guard let self, self.current?.id == pick.id else { return }
+            self.album = info
+            if let art = info?.artworkURL { await self.loadPalette(from: art, for: pick) }
+        }
+    }
+
+    private func loadPalette(from url: URL?, for pick: Pick) async {
+        guard let url, let found = await PaletteLookup.shared.palette(for: url), current?.id == pick.id else { return }
+        palette = found
     }
 
     // MARK: JavaScript bridge
@@ -231,7 +380,7 @@ final class PlayerController: NSObject, ObservableObject {
         case "time":
             let t = (body["current"] as? Double) ?? 0
             let d = (body["duration"] as? Double) ?? 0
-            if abs(t - currentTime) > 0.25 { currentTime = t }
+            if scrubber.accept(reported: t), abs(t - currentTime) > 0.25 { currentTime = t }
             if d > 0, abs(d - duration) > 0.5 { duration = d }
         case "error":
             // 2 bad id, 5 HTML5 error, 100 removed, 101/150 embedding disabled by the owner: skip it.
@@ -261,6 +410,20 @@ private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
 }
 
 enum YouTubeEmbed {
+    /// Runs in every frame before its own scripts: reports the page as always visible and swallows
+    /// the events that would make the player pause in the background.
+    static let keepVisibleScript = """
+    (function(){try{
+      var d=document;
+      Object.defineProperty(d,'hidden',{get:function(){return false},configurable:true});
+      Object.defineProperty(d,'webkitHidden',{get:function(){return false},configurable:true});
+      Object.defineProperty(d,'visibilityState',{get:function(){return 'visible'},configurable:true});
+      Object.defineProperty(d,'webkitVisibilityState',{get:function(){return 'visible'},configurable:true});
+      ['visibilitychange','webkitvisibilitychange'].forEach(function(t){d.addEventListener(t,function(e){e.stopImmediatePropagation();},true);});
+      ['pagehide','blur'].forEach(function(t){window.addEventListener(t,function(e){e.stopImmediatePropagation();},true);});
+    }catch(e){}})();
+    """
+
     /// The page's origin. YouTube's embedded player needs a real https origin and referrer, so the
     /// page is loaded with this as its base URL and the same value is passed as the `origin` player var.
     static var origin: String {
