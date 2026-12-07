@@ -65,13 +65,14 @@ struct Row: Identifiable {
     var subtitle: String? = nil
     var trailing: Trailing = .none
     var isTextField = false
-    var action: (() -> Void)? = nil
     /// Tapping the trailing icon (the heart on Liked Songs) does this instead of the row's action.
     var trailingAction: (() -> Void)? = nil
     /// Offered on long-press, e.g. "Remove from Liked Songs".
     var removeTitle: String? = nil
     /// What that long-press item does, when it isn't the trailing icon's action (removing a friend).
     var removeAction: (() -> Void)? = nil
+    /// What tapping the row does. Kept last so a trailing closure in `Row(...) { }` always lands here.
+    var action: (() -> Void)? = nil
 }
 
 /// Where Shazam is on the Identify Song screen.
