@@ -14,7 +14,7 @@ struct DeviceScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
-                if let pick = player.current, model.screen != .nowPlaying {
+                if let pick = player.current, model.screen != .nowPlaying, !model.podcastInCharge {
                     // In the menus the song keeps playing; the title bar carries it so the list gets the screen.
                     NowPlayingBar(pick: pick, player: player, showVideo: model.settings.showVideo) { model.showNowPlaying() }
                         .transition(.opacity)
@@ -91,6 +91,23 @@ struct DeviceScreen: View {
         case .myCode:
             VStack(spacing: 0) {
                 FriendCodeCard(code: model.friendProfile?.code)
+                MenuList(model: model)
+            }
+        case .podcastEpisode:
+            PodcastNowPlaying(model: model, podcast: model.podcast)
+        case .podcasts:
+            VStack(spacing: 0) {
+                PodcastShelf(shows: model.podcastTop, focus: 0)
+                MenuList(model: model)
+            }
+        case .podcastTop:
+            VStack(spacing: 0) {
+                PodcastShelf(shows: model.podcastTop, focus: model.selection)
+                MenuList(model: model)
+            }
+        case let .podcastShow(show):
+            VStack(spacing: 0) {
+                PodcastShowHeader(show: show, episodeCount: model.podcastEpisodes[show.id]?.count)
                 MenuList(model: model)
             }
         case .liked where !model.likedList.isEmpty:

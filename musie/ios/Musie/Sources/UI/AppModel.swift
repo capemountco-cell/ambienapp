@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 
@@ -19,6 +20,12 @@ enum Screen: Hashable {
     case myCode
     case addFriend
     case friendName
+    case podcasts
+    case podcastTop
+    case podcastSearch
+    case myShows
+    case podcastShow(PodcastShow)
+    case podcastEpisode
 
     var title: String {
         switch self {
@@ -38,6 +45,12 @@ enum Screen: Hashable {
         case .myCode: return "My Code"
         case .addFriend: return "Add a Friend"
         case .friendName: return "Your Name"
+        case .podcasts: return "Podcasts"
+        case .podcastTop: return "Top Shows"
+        case .podcastSearch: return "Search Podcasts"
+        case .myShows: return "My Shows"
+        case let .podcastShow(show): return show.name
+        case .podcastEpisode: return "Now Playing"
         }
     }
 
@@ -48,6 +61,7 @@ enum Screen: Hashable {
         case .mixes: return "Describe a playlist…"
         case .addFriend: return "Friend's code, like K7Q-4F2"
         case .friendName: return "Your first name…"
+        case .podcastSearch: return "Show or topic…"
         default: return nil
         }
     }
@@ -122,6 +136,16 @@ final class AppModel: ObservableObject {
     @Published private(set) var friendProfile: FriendProfile?
 
     private var identifyTask: Task<Void, Never>?
+    /// Podcasts from Apple: the top chart, search results, and each show's episodes.
+    let podcastDirectory: PodcastDirectory
+    let podcast: PodcastPlayer
+    @Published private(set) var podcastTop: [PodcastShow] = []
+    @Published private(set) var podcastResults: [PodcastShow]?
+    @Published private(set) var podcastEpisodes: [Int: [PodcastEpisode]] = [:]
+    @Published private(set) var followedShows: [PodcastShow] = []
+    @Published private(set) var podcastLoading: String?
+    private var podcastTask: Task<Void, Never>?
+    private var cancellables = Set<AnyCancellable>()
     let identifier: SongIdentifying
     private var liveTask: Task<Void, Never>?
     /// Asks again while an artist's song list is still being put together on the server.
@@ -153,8 +177,12 @@ final class AppModel: ObservableObject {
         "focus without lyrics",
     ]
 
-    init(api: MusieAPI, settings: Settings, store: LocalStore, identifier: SongIdentifying? = nil, suggester: Suggesting? = nil) {
+    init(api: MusieAPI, settings: Settings, store: LocalStore, identifier: SongIdentifying? = nil, suggester: Suggesting? = nil,
+         podcasts: PodcastDirectory = ApplePodcasts(), podcastLibrary: PodcastLibrary = PodcastLibrary()) {
         self.api = api
+        self.podcastDirectory = podcasts
+        self.podcast = PodcastPlayer(library: podcastLibrary)
+        self.followedShows = podcastLibrary.followed
         self.suggester = suggester
         self.identifier = identifier ?? ShazamIdentifier()
         self.settings = settings
@@ -171,6 +199,24 @@ final class AppModel: ObservableObject {
             self.persist()
         }
         player.restore(local.queue)
+        // One sound at a time: an episode pauses the song, and a song pauses the episode.
+        podcast.onStart = { [weak player] in
+            guard let player, player.state == .playing || player.state == .buffering || player.state == .loading else { return }
+            player.togglePlayPause()
+        }
+        player.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] state in
+                guard let self, state == .playing || state == .loading else { return }
+                if self.podcast.isPlaying { self.podcast.pause() }
+            }
+            .store(in: &cancellables)
+        // Menus show whether an episode is playing; the clock ticking doesn't need to redraw them.
+        podcast.$isPlaying.removeDuplicates().map { _ in () }
+            .merge(with: podcast.$episode.map { $0?.id }.removeDuplicates().map { _ in () })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &cancellables)
         WidgetCommands.handler = { [weak self] command in
             guard let self else { return }
             switch command {
@@ -260,6 +306,11 @@ final class AppModel: ObservableObject {
             Haptics.tick()
             return
         }
+        if screen == .podcastEpisode {
+            podcast.scrub(steps: steps)
+            Haptics.tick()
+            return
+        }
         let count = rows(for: screen).count
         guard count > 0 else { return }
         let old = selection
@@ -281,6 +332,11 @@ final class AppModel: ObservableObject {
             if let pick = player.current { push(.scorecard(pick)) }
             return
         }
+        if screen == .podcastEpisode {
+            podcast.cycleRate()
+            Haptics.press()
+            return
+        }
         activate(selection)
     }
 
@@ -296,7 +352,16 @@ final class AppModel: ObservableObject {
         row.action?()
     }
 
+    /// The wheel's play, back and ahead buttons drive the episode while one is the thing you're listening to.
+    var podcastInCharge: Bool {
+        podcast.episode != nil && (podcast.isPlaying || screen == .podcastEpisode)
+    }
+
     func playPause() {
+        if podcastInCharge {
+            podcast.togglePlayPause()
+            return
+        }
         if player.current == nil, let results = local.lastResults, !results.picks.isEmpty {
             play(results.picks, at: 0, mode: .relevance, query: results.query)
             return
@@ -305,10 +370,12 @@ final class AppModel: ObservableObject {
     }
 
     func next() {
+        if podcastInCharge { podcast.skip(30); return }
         player.next()
     }
 
     func previous() {
+        if podcastInCharge { podcast.skip(-15); return }
         player.previous()
     }
 
@@ -337,6 +404,7 @@ final class AppModel: ObservableObject {
                 runSearch(query)
             }
         case .mixes: generateMix(mood: query)
+        case .podcastSearch: searchPodcasts(query)
         case .addFriend: addFriend(code: query)
         case .friendName: setFriendName(query)
         default: break
@@ -367,6 +435,7 @@ final class AppModel: ObservableObject {
                 Row(id: "mixes", title: "Playlists", trailing: .chevron) { [weak self] in self?.openPlaylists() },
                 Row(id: "liked", title: "Liked Songs", trailing: .chevron) { [weak self] in self?.openLiked() },
                 Row(id: "identify", title: "Identify Song", subtitle: "Shazam what's playing around you", trailing: .chevron) { [weak self] in self?.openIdentify() },
+                Row(id: "podcasts", title: "Podcasts", subtitle: podcastsSubtitle, trailing: .chevron) { [weak self] in self?.openPodcasts() },
                 Row(id: "history", title: "History", trailing: .chevron) { [weak self] in self?.openHistory() },
                 Row(id: "friends", title: "Friends", subtitle: friendsSubtitle, trailing: .chevron) { [weak self] in self?.openFriends() },
                 Row(id: "settings", title: "Settings", trailing: .chevron) { [weak self] in self?.openSettings() },
@@ -428,8 +497,11 @@ final class AppModel: ObservableObject {
             }
             return rows
 
-        case .nowPlaying:
+        case .nowPlaying, .podcastEpisode:
             return []
+
+        case .podcasts, .podcastTop, .podcastSearch, .myShows, .podcastShow:
+            return podcastRows(for: screen)
 
         case let .scorecard(p):
             let liked = likedIds.contains(p.id)
@@ -951,6 +1023,151 @@ final class AppModel: ObservableObject {
                 self.likedList.removeAll { $0.track.videoId == id }
                 self.clampSelection()
             }
+        }
+    }
+
+    // MARK: Podcasts
+
+    private var podcastsSubtitle: String? {
+        if let e = podcast.episode, podcast.isPlaying { return "Playing · \(e.showName)" }
+        return "Top shows from Apple Podcasts"
+    }
+
+    func openPodcasts() {
+        push(.podcasts)
+        loadTopShows()
+    }
+
+    private func loadTopShows() {
+        guard podcastTop.isEmpty else { return }
+        Task {
+            if let shows = try? await podcastDirectory.topShows() {
+                podcastTop = shows
+                clampSelection()
+            }
+        }
+    }
+
+    func openShow(_ show: PodcastShow) {
+        push(.podcastShow(show))
+        guard podcastEpisodes[show.id] == nil else { return }
+        Task {
+            do {
+                podcastEpisodes[show.id] = try await podcastDirectory.episodes(of: show)
+            } catch {
+                podcastEpisodes[show.id] = []
+                toast = "Couldn't load episodes"
+            }
+            clampSelection()
+        }
+    }
+
+    func searchPodcasts(_ term: String) {
+        podcastTask?.cancel()
+        podcastResults = nil
+        podcastLoading = term
+        podcastTask = Task { [weak self] in
+            guard let self else { return }
+            let found = (try? await self.podcastDirectory.search(term)) ?? []
+            guard !Task.isCancelled else { return }
+            self.podcastResults = found
+            self.podcastLoading = nil
+            self.clampSelection()
+        }
+    }
+
+    func isFollowing(_ show: PodcastShow) -> Bool { followedShows.contains { $0.id == show.id } }
+
+    func toggleFollow(_ show: PodcastShow) {
+        if isFollowing(show) {
+            followedShows.removeAll { $0.id == show.id }
+            toast = "Unfollowed"
+        } else {
+            followedShows.insert(show, at: 0)
+            toast = "Following \(show.name)"
+        }
+        podcast.library.followed = followedShows
+        Haptics.press()
+    }
+
+    func playEpisode(_ episode: PodcastEpisode) {
+        podcast.play(episode)
+        push(.podcastEpisode)
+    }
+
+    private func showRow(_ show: PodcastShow, subtitle: String? = nil) -> Row {
+        Row(id: "show-\(show.id)", title: show.name, subtitle: subtitle ?? show.artist, trailing: .chevron) { [weak self] in
+            self?.openShow(show)
+        }
+    }
+
+    private func podcastRows(for screen: Screen) -> [Row] {
+        switch screen {
+        case .podcasts:
+            var rows: [Row] = []
+            if let e = podcast.episode {
+                rows.append(Row(id: "pod-now", title: podcast.isPlaying ? "Now Playing" : "Continue Listening", subtitle: e.title, trailing: .chevron) { [weak self] in
+                    guard let self else { return }
+                    if !self.podcast.isPlaying { self.podcast.resume() }
+                    self.push(.podcastEpisode)
+                })
+            }
+            rows += [
+                Row(id: "pod-top", title: "Top Shows", subtitle: podcastTop.first.map { "#1 · \($0.name)" } ?? "Today's Apple Podcasts chart", trailing: .chevron) { [weak self] in
+                    self?.push(.podcastTop)
+                },
+                Row(id: "pod-mine", title: "My Shows", subtitle: followedShows.isEmpty ? "Follow a show to keep it here" : nil,
+                    trailing: followedShows.isEmpty ? .chevron : .text("\(followedShows.count)")) { [weak self] in
+                    self?.push(.myShows)
+                },
+                Row(id: "pod-search", title: "Search Podcasts", trailing: .chevron) { [weak self] in self?.push(.podcastSearch) },
+            ]
+            return rows
+
+        case .podcastTop:
+            if podcastTop.isEmpty { return [Row(id: "pod-loading", title: "Loading the chart…")] }
+            return podcastTop.enumerated().map { i, show in
+                showRow(show, subtitle: ["#\(i + 1)", show.artist].filter { !$0.isEmpty }.joined(separator: " · "))
+            }
+
+        case .myShows:
+            if followedShows.isEmpty {
+                return [Row(id: "pod-none", title: "No shows yet", subtitle: "Open a show and choose Follow")]
+            }
+            return followedShows.map { showRow($0) }
+
+        case .podcastSearch:
+            var rows = [Row(id: "field", title: Screen.podcastSearch.textPrompt!, isTextField: true)]
+            if let term = podcastLoading {
+                rows.append(Row(id: "pod-searching", title: "Searching for “\(term)”…"))
+            } else if let found = podcastResults {
+                if found.isEmpty { rows.append(Row(id: "pod-empty", title: "No shows found")) }
+                rows += found.map { showRow($0) }
+            } else {
+                rows += podcastTop.prefix(5).map { showRow($0, subtitle: "Popular · \($0.artist)") }
+            }
+            return rows
+
+        case let .podcastShow(show):
+            let following = isFollowing(show)
+            var rows = [Row(id: "follow", title: following ? "Following" : "Follow", subtitle: following ? "In My Shows" : "Keep this show in My Shows",
+                            trailing: following ? .heart : .none) { [weak self] in self?.toggleFollow(show) }]
+            guard let episodes = podcastEpisodes[show.id] else {
+                rows.append(Row(id: "ep-loading", title: "Loading episodes…"))
+                return rows
+            }
+            if episodes.isEmpty { rows.append(Row(id: "ep-none", title: "No episodes to play")) }
+            rows += episodes.map { e in
+                let line = [PodcastFormat.episodeLine(e), podcast.library.progressText(e)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                let playing = podcast.episode?.id == e.id && podcast.isPlaying
+                return Row(id: "ep-\(e.id)", title: e.title, subtitle: line, trailing: playing ? .text("▶︎") : .chevron) { [weak self] in
+                    self?.playEpisode(e)
+                }
+            }
+            return rows
+
+        default:
+            return []
         }
     }
 

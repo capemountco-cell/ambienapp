@@ -959,3 +959,95 @@ final class FriendsTests: XCTestCase {
         XCTAssertEqual(AppModel.friendLine(none), "Nothing played yet")
     }
 }
+
+final class FakePodcasts: PodcastDirectory, @unchecked Sendable {
+    var top: [PodcastShow] = []
+    var episodesByShow: [Int: [PodcastEpisode]] = [:]
+    var searched: [String] = []
+    func topShows() async throws -> [PodcastShow] { top }
+    func search(_ term: String) async throws -> [PodcastShow] { searched.append(term); return top.filter { $0.name.localizedCaseInsensitiveContains(term) } }
+    func episodes(of show: PodcastShow) async throws -> [PodcastEpisode] { episodesByShow[show.id] ?? [] }
+}
+
+@MainActor
+final class PodcastTests: XCTestCase {
+    let show = PodcastShow(id: 42, name: "Night Signal", artist: "Studio Nine", artworkURL: nil, genre: "Music")
+
+    func makeModel() -> (AppModel, FakePodcasts, PodcastLibrary) {
+        let pods = FakePodcasts()
+        pods.top = [show, PodcastShow(id: 7, name: "Morning Brief", artist: "News Desk", artworkURL: nil, genre: "News")]
+        pods.episodesByShow[42] = [PodcastEpisode(id: 1, showId: 42, title: "The record that saved a city", showName: "Night Signal",
+                                                  audioURL: "https://example.com/1.mp3", artworkURL: nil, releaseDate: nil, duration: 2880, summary: nil)]
+        let library = PodcastLibrary(defaults: UserDefaults(suiteName: "musie-pod-\(UUID().uuidString)")!)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("musie-pod-\(UUID().uuidString).json")
+        let settings = Settings(defaults: UserDefaults(suiteName: "musie-pod-s-\(UUID().uuidString)")!)
+        Haptics.enabled = false
+        let model = AppModel(api: FakeAPI(), settings: settings, store: LocalStore(url: url), podcasts: pods, podcastLibrary: library)
+        return (model, pods, library)
+    }
+
+    func eventually(_ condition: @escaping () -> Bool) async {
+        for _ in 0..<100 where !condition() { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    func testPodcastsSitsJustBeforeHistory() {
+        let (model, _, _) = makeModel()
+        let ids = model.rows(for: .main).map(\.id)
+        let p = try! XCTUnwrap(ids.firstIndex(of: "podcasts"))
+        XCTAssertEqual(ids[p + 1], "history")
+    }
+
+    func testTopShowsThenAShowsEpisodesAndFollow() async {
+        let (model, _, library) = makeModel()
+        model.openPodcasts()
+        await eventually { !model.podcastTop.isEmpty }
+        XCTAssertEqual(model.rows(for: .podcasts).map(\.id), ["pod-top", "pod-mine", "pod-search"])
+        model.activate(0)
+        XCTAssertEqual(model.screen, .podcastTop)
+        XCTAssertEqual(model.rows(for: .podcastTop).first?.subtitle, "#1 · Studio Nine")
+        model.activate(0)
+        XCTAssertEqual(model.screen, .podcastShow(show))
+        await eventually { model.podcastEpisodes[42] != nil }
+        let rows = model.rows(for: .podcastShow(show))
+        XCTAssertEqual(rows.map(\.id), ["follow", "ep-1"])
+        XCTAssertEqual(rows[1].subtitle, "48 min")
+        model.activate(0)
+        XCTAssertTrue(model.isFollowing(show))
+        XCTAssertEqual(library.followed.map(\.id), [42])
+        XCTAssertEqual(model.rows(for: .myShows).map(\.id), ["show-42"])
+    }
+
+    func testSearchPodcastsListsMatches() async {
+        let (model, pods, _) = makeModel()
+        model.push(.podcastSearch)
+        model.text = "morning"
+        model.submitText()
+        await eventually { model.podcastResults != nil }
+        XCTAssertEqual(pods.searched, ["morning"])
+        XCTAssertEqual(model.rows(for: .podcastSearch).map(\.id), ["field", "show-7"])
+    }
+
+    func testProgressText() {
+        let library = PodcastLibrary(defaults: UserDefaults(suiteName: "musie-pod-\(UUID().uuidString)")!)
+        let e = PodcastEpisode(id: 9, showId: 1, title: "t", showName: "s", audioURL: "https://x/y.mp3", artworkURL: nil, releaseDate: nil, duration: 600, summary: nil)
+        XCTAssertNil(library.progressText(e))
+        library.setPosition(300, of: 9)
+        XCTAssertEqual(library.progressText(e), "5 min left")
+        library.setFinished(true, 9)
+        XCTAssertEqual(library.progressText(e), "Played")
+    }
+
+    func testParsesAppleAnswers() throws {
+        let chart = #"{"feed":{"results":[{"id":"1200361736","name":"The Daily","artistName":"The New York Times","artworkUrl100":"https://is1.mzstatic.com/a/100x100bb.png","genres":[{"name":"Daily News"},{"name":"Podcasts"}]}]}}"#
+        let shows = try ApplePodcasts.parseTopChart(Data(chart.utf8))
+        XCTAssertEqual(shows.first?.id, 1200361736)
+        XCTAssertEqual(shows.first?.artworkURL, "https://is1.mzstatic.com/a/600x600bb.png")
+        XCTAssertEqual(shows.first?.genre, "Daily News")
+
+        let lookup = #"{"results":[{"wrapperType":"track","kind":"podcast","collectionId":1200361736,"collectionName":"The Daily"},{"wrapperType":"podcastEpisode","trackId":5,"collectionName":"The Daily","trackName":"Episode five","episodeUrl":"https://cdn.example.com/5.mp3","releaseDate":"2026-12-01T10:00:00Z","trackTimeMillis":1500000}]}"#
+        let episodes = try ApplePodcasts.parseEpisodes(Data(lookup.utf8), show: shows[0])
+        XCTAssertEqual(episodes.map(\.id), [5])
+        XCTAssertEqual(episodes.first?.duration, 1500)
+        XCTAssertNotNil(episodes.first?.releaseDate)
+    }
+}
