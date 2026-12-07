@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import UIKit
 
 /// The glass screen: title bar, the docked YouTube player whenever something is loaded, and the
 /// current menu.
@@ -334,7 +335,16 @@ struct MenuList: View {
         }
         }
         .onChange(of: model.textFocused) { _, focused in fieldFocused = focused }
-        .onChange(of: fieldFocused) { _, focused in if model.textFocused != focused { model.textFocused = focused } }
+        .onChange(of: fieldFocused) { _, focused in
+            if model.textFocused != focused { model.textFocused = focused }
+            // Coming back to a field that already holds a search: select it all, so typing starts a new one.
+            if focused, !model.text.isEmpty {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(60))
+                    UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
+                }
+            }
+        }
         .task(id: model.screen) {
             // Screens that open with the keyboard up: wait for the field to exist, then focus it.
             guard model.textFocused else { return }
@@ -366,6 +376,21 @@ struct MenuList: View {
                     .tint(selected ? .white : Theme.accentInk)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(model.screen == .addFriend ? .characters : (model.screen == .friendName ? .words : .sentences))
+                if !model.text.isEmpty {
+                    Button {
+                        Haptics.select()
+                        model.clearText()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(selected ? Color.white.opacity(0.75) : Theme.rowSubtext)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear")
+                    .padding(.trailing, -10)
+                }
             }
             .padding(.horizontal, 12)
             .frame(minHeight: Theme.rowHeight)

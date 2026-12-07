@@ -333,6 +333,18 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.screen, .main)
     }
 
+    func testMenuClearsTypedTextBeforeGoingBack() {
+        let (model, _) = makeModel()
+        model.push(.search)
+        model.text = "Sam Smith"
+        model.menu()
+        XCTAssertEqual(model.screen, .search, "First press clears the field")
+        XCTAssertEqual(model.text, "")
+        XCTAssertTrue(model.textFocused)
+        model.menu()
+        XCTAssertEqual(model.screen, .main)
+    }
+
     func testResultsRowsShowScoresAndPlayStartsQueue() {
         let (model, _) = makeModel()
         let response = SearchResponse(query: "q", interpretation: "i", playlistName: "P", moodTags: [], picks: [makePick("aaaaaaaaaaa", score: 91), makePick("bbbbbbbbbbb", score: 64)])

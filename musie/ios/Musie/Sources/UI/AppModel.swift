@@ -291,11 +291,25 @@ final class AppModel: ObservableObject {
         textFocused = false
         edgeBumped = false
         pendingDelete = nil
+        // On a screen with a text field, MENU first clears what's typed (ready for a new search);
+        // a second press goes back.
+        if screen.textPrompt != nil, !text.isEmpty {
+            clearText()
+            return
+        }
         guard stack.count > 1 else { return }
         if screen == .identify { stopListening() }
         stack.removeLast()
         selections.removeLast()
         clampSelection()
+    }
+
+    /// Wipes the text field in one go and keeps the keyboard up for the next search.
+    func clearText() {
+        text = ""
+        if screen == .podcastSearch { podcastResults = nil; podcastLoading = nil }
+        selections[selections.count - 1] = 0
+        textFocused = true
     }
 
     /// Wheel rotation. On Now Playing it scrubs; elsewhere it moves the highlight.
