@@ -6,6 +6,11 @@ import {
   searchedArtist,
   artistSongOrder,
   rankArtistSongs,
+  searchedAlbum,
+  albumKey,
+  albumHits,
+  albumSongOrder,
+  albumFromSongs,
   songKey,
   uniqueSongs,
   keepVerified,
@@ -368,4 +373,37 @@ Deno.test("rankArtistSongs lifts all-time hits and new songs over old deep cuts"
     { t: "YUKON", appleIndex: 3, releaseDate: "2026-07-11", views: 80_000_000 },
   ];
   assertEquals(rankArtistSongs(songs, (s) => s, now).map((s) => s.t), ["Ghost", "Baby", "YUKON", "Old Deep Cut"]);
+});
+
+Deno.test("searchedAlbum finds an album by name, name and artist, or the start of the name", () => {
+  const albums = albumHits({ results: [
+    { collectionId: 1, collectionName: "Sour - Single", artistName: "Echosmith", trackCount: 1 },
+    { collectionId: 2, collectionName: "SOUR", artistName: "Olivia Rodrigo", trackCount: 11 },
+    { collectionId: 3, collectionName: "Un Verano Sin Ti", artistName: "Bad Bunny", trackCount: 23 },
+  ] });
+  const song = (trackName: string, collectionName: string, artistName: string) =>
+    ({ trackName, artistName, collectionName, artworkUrl100: null, trackTimeMillis: null });
+  const songs = [song("drivers license", "SOUR", "Olivia Rodrigo"), song("Sour", "Sour - Single", "Echosmith"),
+    song("Me Porto Bonito", "Un Verano Sin Ti", "Bad Bunny"), song("Tití Me Preguntó", "Un Verano Sin Ti", "Bad Bunny")];
+  assertEquals(searchedAlbum("sour", albums, songs)?.collectionId, 2);
+  assertEquals(searchedAlbum("Sour Olivia Rodrigo", albums, songs)?.collectionId, 2);
+  assertEquals(searchedAlbum("un verano", albums, songs)?.collectionId, 3);
+  // Only one of its songs among Apple's song results: a prefix is not enough.
+  assertEquals(searchedAlbum("un verano", albums, songs.slice(0, 3)), null);
+  assertEquals(searchedAlbum("peaches", albums, songs), null);
+  assertEquals(albumKey("Purpose (Deluxe)"), "purpose");
+});
+
+Deno.test("albumSongOrder keeps track order and drops other versions", () => {
+  const song = (trackName: string) => ({ trackName, artistName: "A", collectionName: "X", artworkUrl100: null, trackTimeMillis: null });
+  assertEquals(albumSongOrder([song("One"), song("Two (Remix)"), song("Three"), song("One (feat. B)")]).map((s) => s.trackName), ["One", "Three"]);
+});
+
+Deno.test("albumFromSongs reads the album from Apple's song results", () => {
+  const song = (collectionName: string, artistName: string) => ({ trackName: "x", artistName, collectionName, artworkUrl100: null, trackTimeMillis: null });
+  const songs = [song("Un Verano Sin Ti", "Bad Bunny"), song("Un Verano Sin Ti", "Bad Bunny & Bomba Estéreo"), song("Número 7", "El Gran Combo"),
+    song("Un Verano Sin Ti", "Bad Bunny"), song("Un Verano - Single", "Happy Face")];
+  assertEquals(albumFromSongs("un verano", songs), { album: "Un Verano Sin Ti", artist: "Bad Bunny" });
+  assertEquals(albumFromSongs("un verano", songs.slice(0, 3)), null);
+  assertEquals(albumFromSongs("peaches", songs), null);
 });

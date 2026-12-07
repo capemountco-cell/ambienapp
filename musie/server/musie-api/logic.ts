@@ -334,6 +334,7 @@ export type CatalogSong = {
   artworkUrl100: string | null;
   trackTimeMillis: number | null;
   releaseDate?: string | null;
+  collectionId?: number | null;
 };
 
 export function catalogSongs(raw: unknown): CatalogSong[] {
@@ -348,6 +349,7 @@ export function catalogSongs(raw: unknown): CatalogSong[] {
         artworkUrl100: typeof r.artworkUrl100 === "string" ? r.artworkUrl100 : null,
         trackTimeMillis: typeof r.trackTimeMillis === "number" ? r.trackTimeMillis : null,
         releaseDate: typeof r.releaseDate === "string" ? r.releaseDate : null,
+        collectionId: typeof r.collectionId === "number" ? r.collectionId : null,
       }]
       : []
   );
@@ -735,4 +737,77 @@ export function rankArtistSongs<T>(
     })
     .sort((a, b) => b.score - a.score || a.i - b.i)
     .map((x) => x.item);
+}
+
+// ---------- Album searches ----------
+
+/** One album from Apple's catalog search. */
+export type AlbumHit = { collectionId: number; collectionName: string; artistName: string; trackCount: number };
+
+export function albumHits(raw: unknown): AlbumHit[] {
+  const results = (raw as { results?: unknown[] })?.results;
+  if (!Array.isArray(results)) return [];
+  return results.flatMap((r: any) =>
+    typeof r?.collectionId === "number" && typeof r?.collectionName === "string" && typeof r?.artistName === "string"
+      ? [{ collectionId: r.collectionId, collectionName: r.collectionName, artistName: r.artistName, trackCount: Number(r.trackCount) || 0 }]
+      : []
+  );
+}
+
+/** "Purpose (Deluxe)", "SOUR - EP" → "purpose", "sour": one key for every edition of an album. */
+export function albumKey(name: string): string {
+  return plainKey(name.replace(BRACKETS, " ").replace(/\s+-\s+(single|ep)\s*$/i, ""));
+}
+
+/**
+ * The album a search is for: an album (4 or more songs) among Apple's top album results whose
+ * name is what was typed (with or without the artist), or starts with it. Apple's song results
+ * for the same search must include the album's songs too (two of them when only the start of the
+ * name was typed), so a song search ("peaches") isn't taken for some album that shares its name.
+ */
+export function searchedAlbum(query: string, albums: AlbumHit[], songs: CatalogSong[]): AlbumHit | null {
+  const q = plainKey(query);
+  if (q.length < 3) return null;
+  for (const a of albums.slice(0, 5)) {
+    if (a.trackCount < 4) continue;
+    const k = albumKey(a.collectionName), art = plainKey(a.artistName);
+    if (!k) continue;
+    const named = q === k || q === `${k} ${art}` || q === `${art} ${k}`;
+    const prefix = !named && q.length >= 4 && k.startsWith(`${q} `);
+    if (!named && !prefix) continue;
+    const onAlbum = songs.slice(0, 15).filter((s) => albumKey(s.collectionName) === k && plainKey(s.artistName) === art).length;
+    if (onAlbum >= (named ? 1 : 2)) return a;
+  }
+  return null;
+}
+
+/** An album's songs in track order, one per song, without remixes, live takes and other versions. */
+export function albumSongOrder(catalog: CatalogSong[]): CatalogSong[] {
+  return uniqueSongs(catalog.filter((s) => !LIVE_OR_EDIT.test(s.trackName) && !OTHER_VERSION.test(s.trackName)));
+}
+
+/**
+ * The album a search is for, read from Apple's song results instead (Apple's album search can miss
+ * it: "un verano" finds no "Un Verano Sin Ti", but most of the songs found are from it): three or
+ * more of the top ten songs share an album whose name is what was typed or starts with it.
+ */
+export function albumFromSongs(query: string, songs: CatalogSong[]): { album: string; artist: string } | null {
+  const q = plainKey(query);
+  if (q.length < 4) return null;
+  const groups = new Map<string, { album: string; artists: string[] }>();
+  for (const s of songs.slice(0, 10)) {
+    const k = albumKey(s.collectionName);
+    if (!k || !(k === q || k.startsWith(`${q} `))) continue;
+    const g = groups.get(k) ?? { album: s.collectionName.replace(BRACKETS, "").replace(/\s+-\s+(single|ep)\s*$/i, "").trim(), artists: [] };
+    g.artists.push(s.artistName.replace(/\s+(&|,|x|feat\.?|with)\s.*$/i, "").trim());
+    groups.set(k, g);
+  }
+  for (const g of groups.values()) {
+    if (g.artists.length < 3) continue;
+    const counts = new Map<string, number>();
+    for (const a of g.artists) counts.set(a, (counts.get(a) ?? 0) + 1);
+    const artist = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    return { album: g.album, artist };
+  }
+  return null;
 }
