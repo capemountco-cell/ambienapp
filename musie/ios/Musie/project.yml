@@ -31,6 +31,7 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         ITSAppUsesNonExemptEncryption: false
         UIBackgroundModes: [audio]
+        NSMicrophoneUsageDescription: Musie listens for a few seconds to recognise the song that's playing around you.
         MusieAPIBaseURL: https://qxicmbqqyedtggaowvrr.supabase.co/functions/v1/musie-api
     settings:
       base:

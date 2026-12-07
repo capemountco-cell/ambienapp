@@ -64,6 +64,11 @@ struct DeviceScreen: View {
                 ScorecardHeader(pick: pick)
                 MenuList(model: model)
             }
+        case .identify:
+            VStack(spacing: 0) {
+                IdentifyHeader(state: model.identifyState)
+                MenuList(model: model)
+            }
         default:
             MenuList(model: model)
         }
@@ -765,6 +770,75 @@ struct ScorecardHeader: View {
         .padding(12)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 0.5) }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Top of Identify Song: pulsing rings while Shazam listens, the cover and name once it knows.
+struct IdentifyHeader: View {
+    let state: IdentifyState
+    @State private var pulse = false
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                if case let .matched(song) = state, let url = song.artworkURL {
+                    AsyncImage(url: url) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        badge
+                    }
+                    .frame(width: 64, height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                } else {
+                    if state == .listening {
+                        ForEach(0..<2) { i in
+                            Circle()
+                                .stroke(Theme.selectionBottom.opacity(0.5), lineWidth: 2)
+                                .frame(width: 64, height: 64)
+                                .scaleEffect(pulse ? 1.6 : 1)
+                                .opacity(pulse ? 0 : 0.8)
+                                .animation(.easeOut(duration: 1.4).repeatForever(autoreverses: false).delay(Double(i) * 0.7), value: pulse)
+                        }
+                    }
+                    badge
+                }
+            }
+            .frame(width: 72, height: 72)
+            VStack(alignment: .leading, spacing: 3) {
+                switch state {
+                case .listening:
+                    Text("Listening…").font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.rowText)
+                    Text("Shazam is recognising the music").font(.system(size: 13)).foregroundStyle(Theme.rowSubtext)
+                case let .matched(song):
+                    Text(song.artist).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.selectionBottom).lineLimit(1)
+                    Text(song.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.rowText).lineLimit(2)
+                case let .failed(message):
+                    Text("No match").font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.rowText)
+                    Text(message).font(.system(size: 13)).foregroundStyle(Theme.rowSubtext).lineLimit(3)
+                case .idle:
+                    Text("Identify Song").font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.rowText)
+                    Text("Powered by Shazam").font(.system(size: 13)).foregroundStyle(Theme.rowSubtext)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 0.5) }
+        .accessibilityElement(children: .combine)
+        .onChange(of: state == .listening, initial: true) { _, on in
+            pulse = false
+            if on { DispatchQueue.main.async { pulse = true } }
+        }
+    }
+
+    private var badge: some View {
+        Image(systemName: "shazam.logo.fill")
+            .font(.system(size: 30, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 64, height: 64)
+            .background(Circle().fill(Theme.selectionGradient))
+            .symbolEffect(.pulse, isActive: state == .listening)
+            .accessibilityHidden(true)
     }
 }
 

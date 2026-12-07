@@ -764,3 +764,94 @@ final class ArtistSearchTests: XCTestCase {
         XCTAssertFalse(AlbumMatch.isArtistSearch("songs for a rainy night", picks: bieber))
     }
 }
+
+// MARK: Identify Song (Shazam)
+
+@MainActor
+final class FakeIdentifier: SongIdentifying {
+    var result: Result<IdentifiedSong, Error> = .failure(IdentifyError.noMatch)
+    var hold = false
+    var cancelled = 0
+    func identify() async throws -> IdentifiedSong {
+        while hold { try await Task.sleep(for: .milliseconds(10)) }
+        return try result.get()
+    }
+    func cancel() { cancelled += 1; hold = false }
+}
+
+@MainActor
+final class IdentifySongTests: XCTestCase {
+    let song = IdentifiedSong(title: "Blinding Lights", artist: "The Weeknd", artworkURL: nil, appleMusicURL: URL(string: "https://music.apple.com/x"), identifiedAt: Date())
+
+    func makeModel() -> (AppModel, FakeAPI, FakeIdentifier) {
+        let api = FakeAPI()
+        let ident = FakeIdentifier()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("musie-id-\(UUID().uuidString).json")
+        let settings = Settings(defaults: UserDefaults(suiteName: "musie-id-\(UUID().uuidString)")!)
+        Haptics.enabled = false
+        return (AppModel(api: api, settings: settings, store: LocalStore(url: url), identifier: ident), api, ident)
+    }
+
+    func settle(_ model: AppModel) async {
+        for _ in 0..<50 where model.identifyState == .listening || model.busy != nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testMainMenuOffersIdentifySong() {
+        let (model, _, _) = makeModel()
+        XCTAssertEqual(model.rows(for: .main).map(\.id).prefix(2), ["search", "identify"])
+    }
+
+    func testMatchShowsSongRemembersItAndPlaysIt() async {
+        let (model, api, ident) = makeModel()
+        ident.result = .success(song)
+        api.nextSongs = [makePick("aaaaaaaaaaa", score: 90)]
+        model.activate(1)
+        XCTAssertEqual(model.screen, .identify)
+        await settle(model)
+        XCTAssertEqual(model.identifyState, .matched(song))
+        XCTAssertEqual(model.rows(for: .identify).map(\.id), ["play-match", "again", "apple"])
+        XCTAssertEqual(model.local.identified.first?.title, "Blinding Lights")
+        model.activate(0)
+        await settle(model)
+        XCTAssertEqual(api.songCalls.last, "The Weeknd Blinding Lights")
+        XCTAssertEqual(model.screen, .nowPlaying)
+        XCTAssertEqual(model.player.current?.id, "aaaaaaaaaaa")
+    }
+
+    func testNoMatchOffersToTryAgain() async {
+        let (model, _, _) = makeModel()
+        model.openIdentify()
+        await settle(model)
+        XCTAssertEqual(model.identifyState, .failed("Couldn't recognise that song"))
+        XCTAssertEqual(model.rows(for: .identify).first?.id, "listen")
+    }
+
+    func testMenuStopsListening() async {
+        let (model, _, ident) = makeModel()
+        ident.hold = true
+        model.openIdentify()
+        XCTAssertEqual(model.rows(for: .identify).first?.id, "listening")
+        model.menu()
+        XCTAssertEqual(model.screen, .main)
+        XCTAssertEqual(ident.cancelled, 1)
+        XCTAssertEqual(model.identifyState, .idle)
+    }
+
+    func testOldSavedStateStillLoads() throws {
+        let old = try JSONEncoder().encode(LocalState(recentSearches: ["sour"]))
+        var json = try JSONSerialization.jsonObject(with: old) as! [String: Any]
+        json.removeValue(forKey: "identifiedSongs")
+        let state = try JSONDecoder().decode(LocalState.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(state.recentSearches, ["sour"])
+        XCTAssertEqual(state.identified, [])
+    }
+
+    func testIdentifiedListKeepsOneEntryPerSong() {
+        var state = LocalState()
+        state.remember(identified: song)
+        state.remember(identified: song)
+        XCTAssertEqual(state.identified.count, 1)
+    }
+}
