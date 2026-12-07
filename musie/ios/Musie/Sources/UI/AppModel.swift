@@ -15,6 +15,10 @@ enum Screen: Hashable {
     case history
     case settings
     case identify
+    case friends
+    case myCode
+    case addFriend
+    case friendName
 
     var title: String {
         switch self {
@@ -30,6 +34,10 @@ enum Screen: Hashable {
         case .history: return "History"
         case .settings: return "Settings"
         case .identify: return "Identify Song"
+        case .friends: return "Friends"
+        case .myCode: return "My Code"
+        case .addFriend: return "Add a Friend"
+        case .friendName: return "Your Name"
         }
     }
 
@@ -38,6 +46,8 @@ enum Screen: Hashable {
         switch self {
         case .search: return "Song, artist or lyric…"
         case .mixes: return "Describe a playlist…"
+        case .addFriend: return "Friend's code, like K7Q-4F2"
+        case .friendName: return "Your first name…"
         default: return nil
         }
     }
@@ -55,11 +65,14 @@ struct Row: Identifiable {
     var subtitle: String? = nil
     var trailing: Trailing = .none
     var isTextField = false
-    var action: (() -> Void)? = nil
     /// Tapping the trailing icon (the heart on Liked Songs) does this instead of the row's action.
     var trailingAction: (() -> Void)? = nil
     /// Offered on long-press, e.g. "Remove from Liked Songs".
     var removeTitle: String? = nil
+    /// What that long-press item does, when it isn't the trailing icon's action (removing a friend).
+    var removeAction: (() -> Void)? = nil
+    /// What tapping the row does. Kept last so a trailing closure in `Row(...) { }` always lands here.
+    var action: (() -> Void)? = nil
 }
 
 /// Where Shazam is on the Identify Song screen.
@@ -103,9 +116,17 @@ final class AppModel: ObservableObject {
     private var fillingSuggestion = false
     let suggester: Suggesting?
     @Published private(set) var identifyState: IdentifyState = .idle
+    /// Friends added by code, with what they're playing.
+    @Published private(set) var friends: [FriendSnapshot] = FriendsStore.load()
+    /// Your own code and name, once the server has given them.
+    @Published private(set) var friendProfile: FriendProfile?
+
     private var identifyTask: Task<Void, Never>?
     let identifier: SongIdentifying
     private var liveTask: Task<Void, Never>?
+    /// Asks again while an artist's song list is still being put together on the server.
+    private var fillTask: Task<Void, Never>?
+    var fillPause: Duration = .seconds(5)
     private var trendingTask: Task<Void, Never>?
     /// How long typing must pause before Musie asks YouTube.
     var typingPause: Duration = .milliseconds(450)
@@ -114,6 +135,8 @@ final class AppModel: ObservableObject {
 
     let api: MusieAPI
     let player: PlayerController
+    /// Feeds the Home Screen widgets and friends.
+    let widgetSync: WidgetSync
     /// The AI playlist curated from the song that's playing, shown under Now Playing.
     let inspired: InspiredModel
     let settings: Settings
@@ -138,6 +161,7 @@ final class AppModel: ObservableObject {
         self.store = store
         let player = PlayerController(api: api, settings: settings)
         self.player = player
+        self.widgetSync = WidgetSync(player: player, api: api)
         self.inspired = InspiredModel(api: api, player: player, cache: InspiredCache(url: store.inspiredCacheURL))
         local = store.load()
         playlists = local.playlists
@@ -147,6 +171,14 @@ final class AppModel: ObservableObject {
             self.persist()
         }
         player.restore(local.queue)
+        WidgetCommands.handler = { [weak self] command in
+            guard let self else { return }
+            switch command {
+            case .playPause: self.playPause()
+            case .next: self.next()
+            case .previous: self.previous()
+            }
+        }
     }
 
     var screen: Screen { stack.last ?? .main }
@@ -163,6 +195,7 @@ final class AppModel: ObservableObject {
         if let fetched = await p { playlists = fetched; local.playlists = fetched }
         if let fetched = await l { likes = fetched; local.likedIds = fetched.map(\.track.videoId) }
         persist()
+        await refreshFriends()
     }
 
     // MARK: Navigation
@@ -291,7 +324,7 @@ final class AppModel: ObservableObject {
     func submitText() {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
         textFocused = false
-        guard query.count >= 2 else { return }
+        guard query.count >= 2 || (screen == .friendName && !query.isEmpty) else { return }
         switch screen {
         case .search:
             if let live, live.query == query, !live.picks.isEmpty {
@@ -304,6 +337,8 @@ final class AppModel: ObservableObject {
                 runSearch(query)
             }
         case .mixes: generateMix(mood: query)
+        case .addFriend: addFriend(code: query)
+        case .friendName: setFriendName(query)
         default: break
         }
     }
@@ -322,7 +357,6 @@ final class AppModel: ObservableObject {
         case .main:
             var rows: [Row] = [
                 Row(id: "search", title: "Search", trailing: .chevron) { [weak self] in self?.push(.search) },
-                Row(id: "identify", title: "Identify Song", subtitle: "Shazam what's playing around you", trailing: .chevron) { [weak self] in self?.openIdentify() },
             ]
             if player.current != nil {
                 rows.append(Row(id: "now", title: "Now Playing", trailing: .chevron) { [weak self] in self?.push(.nowPlaying) })
@@ -332,7 +366,9 @@ final class AppModel: ObservableObject {
             rows += [
                 Row(id: "mixes", title: "Playlists", trailing: .chevron) { [weak self] in self?.openPlaylists() },
                 Row(id: "liked", title: "Liked Songs", trailing: .chevron) { [weak self] in self?.openLiked() },
+                Row(id: "identify", title: "Identify Song", subtitle: "Shazam what's playing around you", trailing: .chevron) { [weak self] in self?.openIdentify() },
                 Row(id: "history", title: "History", trailing: .chevron) { [weak self] in self?.openHistory() },
+                Row(id: "friends", title: "Friends", subtitle: friendsSubtitle, trailing: .chevron) { [weak self] in self?.openFriends() },
                 Row(id: "settings", title: "Settings", trailing: .chevron) { [weak self] in self?.openSettings() },
             ]
             return rows
@@ -474,6 +510,29 @@ final class AppModel: ObservableObject {
 
         case .identify:
             return identifyRows()
+
+        case .friends:
+            return friendRows()
+
+        case .myCode:
+            return [
+                Row(id: "share", title: "Share Code", subtitle: "Send it in Messages or anywhere", trailing: .chevron) { [weak self] in self?.shareCode() },
+                Row(id: "name", title: "Your Name", subtitle: friendProfile?.name ?? "Friends see this with your songs", trailing: .chevron) { [weak self] in
+                    self?.push(.friendName)
+                },
+            ]
+
+        case .addFriend:
+            return [
+                Row(id: "field", title: Screen.addFriend.textPrompt!, isTextField: true),
+                Row(id: "camera", title: "Scanning a QR code?", subtitle: "Point your iPhone camera at your friend's Musie code"),
+            ]
+
+        case .friendName:
+            return [
+                Row(id: "field", title: Screen.friendName.textPrompt!, isTextField: true),
+                Row(id: "why", title: "Shown to friends", subtitle: "Next to what you're listening to, in their widgets"),
+            ]
 
         case .settings:
             return [
@@ -633,6 +692,7 @@ final class AppModel: ObservableObject {
             let result = try await api.songs(query: query)
             live = result
             liveLoading = false
+            keepFilling(result)
             if result.picks.isEmpty {
                 toast = "No matching songs. Try other words."
             } else if AlbumMatch.isArtistSearch(query, picks: result.picks) {
@@ -644,6 +704,48 @@ final class AppModel: ObservableObject {
     }
 
     /// An artist's name, not a song: keep their songs on screen to choose from, first one highlighted.
+    /// The first time anyone looks up an artist, the server needs a minute to match all their songs
+    /// to videos, and answers straight away with the ones found so far. Ask again a few times so the
+    /// list fills in, keeping the highlighted song where it is.
+    private func keepFilling(_ result: SearchResponse) {
+        fillTask?.cancel()
+        guard result.picks.count < 40, AlbumMatch.isArtistSearch(result.query, picks: result.picks) else { return }
+        let query = result.query
+        let pause = fillPause
+        fillTask = Task { [weak self] in
+            var count = result.picks.count
+            var stalled = 0
+            for _ in 0..<10 {
+                try? await Task.sleep(for: pause)
+                guard !Task.isCancelled, let self, self.live?.query == query else { return }
+                guard let more = try? await self.api.songs(query: query), !Task.isCancelled, self.live?.query == query else { continue }
+                if more.picks.count > count {
+                    count = more.picks.count
+                    stalled = 0
+                    self.replaceLive(more)
+                } else {
+                    stalled += 1
+                    if stalled >= 2 { return }
+                }
+            }
+        }
+    }
+
+    private func replaceLive(_ result: SearchResponse) {
+        let onSearch = screen == .search
+        let before = onSearch ? rows(for: .search) : []
+        let selectedId = before.indices.contains(selection) ? before[selection].id : nil
+        live = result
+        if local.lastResults?.query == result.query {
+            local.lastResults = result
+            persist()
+        }
+        if onSearch, let selectedId, let i = rows(for: .search).firstIndex(where: { $0.id == selectedId }), let last = selections.indices.last {
+            selections[last] = i
+        }
+        clampSelection()
+    }
+
     func showArtistSongs(_ result: SearchResponse) {
         textFocused = false
         local.remember(search: result.query)
@@ -710,6 +812,7 @@ final class AppModel: ObservableObject {
                 self.live = result
                 self.liveLoading = false
                 self.clampSelection()
+                self.keepFilling(result)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.liveLoading = false
@@ -848,6 +951,173 @@ final class AppModel: ObservableObject {
                 self.likedList.removeAll { $0.track.videoId == id }
                 self.clampSelection()
             }
+        }
+    }
+
+    // MARK: Friends
+
+    private var friendsSubtitle: String? {
+        let live = friends.filter(\.live)
+        if let first = live.first {
+            return live.count == 1 ? "\(first.displayName) is listening now" : "\(live.count) friends listening now"
+        }
+        return friends.isEmpty ? "Share a code, see what they play" : nil
+    }
+
+    private func friendRows() -> [Row] {
+        var rows: [Row] = [
+            Row(id: "mycode", title: "My Code", subtitle: friendProfile.map { FriendCode.display($0.code) } ?? "Getting your code…", trailing: .chevron) { [weak self] in
+                self?.openMyCode()
+            },
+            Row(id: "add", title: "Add a Friend", subtitle: "Type their code or scan their QR", trailing: .chevron) { [weak self] in
+                self?.push(.addFriend)
+            },
+        ]
+        let sorted = friends.sorted { a, b in
+            if a.live != b.live { return a.live }
+            return (a.updatedAt ?? 0) > (b.updatedAt ?? 0)
+        }
+        rows += sorted.map { friend in
+            var row = Row(id: "friend-\(friend.id)",
+                          title: friend.displayName,
+                          subtitle: Self.friendLine(friend),
+                          trailing: friend.nowPlaying == nil ? .none : .chevron) { [weak self] in
+                self?.playFriend(friend)
+            }
+            row.removeTitle = "Remove Friend"
+            row.removeAction = { [weak self] in self?.removeFriend(friend) }
+            return row
+        }
+        return rows
+    }
+
+    static func friendLine(_ friend: FriendSnapshot) -> String {
+        guard let song = friend.nowPlaying else { return "Nothing played yet" }
+        let what = song.artist.isEmpty ? song.title : "\(song.title) · \(song.artist)"
+        if friend.live { return "Listening now · \(what)" }
+        if let date = friend.updatedDate { return "\(what) · \(relative(date))" }
+        return what
+    }
+
+    func openFriends() {
+        push(.friends)
+        Task {
+            await refreshFriends()
+            if friendProfile == nil { friendProfile = try? await api.friendProfile() }
+        }
+    }
+
+    func openMyCode() {
+        push(.myCode)
+        guard friendProfile == nil else { return }
+        Task {
+            do {
+                friendProfile = try await api.friendProfile()
+            } catch {
+                toast = error.localizedDescription
+            }
+        }
+    }
+
+    func refreshFriends() async {
+        guard let fetched = try? await api.friends() else { return }
+        if fetched != friends {
+            friends = fetched
+            FriendsStore.save(fetched)
+            WidgetSync.reloadFriends()
+        }
+    }
+
+    func addFriend(code: String) {
+        guard FriendCode.isComplete(code) else {
+            toast = "Codes are six letters and numbers"
+            return
+        }
+        if let mine = friendProfile?.code, FriendCode.normalize(mine) == FriendCode.normalize(code) {
+            toast = "That's your own code"
+            return
+        }
+        perform("Adding your friend…") { [self] in
+            let friend = try await api.addFriend(code: code)
+            friends.removeAll { $0.id == friend.id }
+            friends.insert(friend, at: 0)
+            FriendsStore.save(friends)
+            WidgetSync.reloadFriends()
+            toast = "\(friend.displayName) added"
+            text = ""
+            if screen == .addFriend { menu() }
+            if screen != .friends { push(.friends) }
+        }
+    }
+
+    func setFriendName(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        perform("Saving…") { [self] in
+            friendProfile = try await api.setFriendName(String(trimmed.prefix(24)))
+            toast = "Friends will see \(trimmed)"
+            if screen == .friendName { menu() }
+        }
+    }
+
+    /// From the row's long-press menu, which is the confirmation.
+    func removeFriend(_ friend: FriendSnapshot) {
+        friends.removeAll { $0.id == friend.id }
+        FriendsStore.save(friends)
+        WidgetSync.reloadFriends()
+        toast = "\(friend.displayName) removed"
+        Task { try? await api.removeFriend(id: friend.id) }
+    }
+
+    func playFriend(_ friend: FriendSnapshot) {
+        guard let song = friend.nowPlaying else {
+            toast = "\(friend.displayName) hasn't played anything yet"
+            return
+        }
+        playShared(videoId: song.videoId, title: song.title, artist: song.artist, artwork: song.artworkUrl, duration: song.duration)
+    }
+
+    private func playShared(videoId: String, title: String, artist: String, artwork: String?, duration: Double?) {
+        let track = Track(videoId: videoId, title: title.isEmpty ? "Song" : title, channel: artist, thumbnailUrl: artwork,
+                          durationSeconds: duration.map { Int($0) })
+        play([Pick(track: track, scorecard: nil)], at: 0, mode: .sequential, query: nil)
+    }
+
+    /// Text for the share sheet: the code and a link that adds you in one tap.
+    var shareText: String? {
+        guard let code = friendProfile?.code else { return nil }
+        return "Add me on Musie: \(FriendCode.display(code))\n\(MusieLink.add(code: code).url.absoluteString)"
+    }
+
+    private func shareCode() {
+        guard let text = shareText else {
+            toast = "Still getting your code…"
+            return
+        }
+        let sheet = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+        let root = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
+        var top = root
+        while let presented = top?.presentedViewController { top = presented }
+        top?.present(sheet, animated: true)
+    }
+
+    /// musie:// links from the widgets and from friends' QR codes.
+    func handle(_ link: MusieLink) {
+        switch link {
+        case .open:
+            break
+        case .friends:
+            popToRoot()
+            openFriends()
+        case let .add(code):
+            popToRoot()
+            push(.friends)
+            Task {
+                if friendProfile == nil { friendProfile = try? await api.friendProfile() }
+                addFriend(code: code)
+            }
+        case let .play(videoId, title, artist, artwork):
+            playShared(videoId: videoId, title: title, artist: artist, artwork: artwork, duration: nil)
         }
     }
 

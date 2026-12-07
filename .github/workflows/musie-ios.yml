@@ -28,6 +28,11 @@ jobs:
         run: deno test logic_test.ts
       - name: Type-check the Edge Function
         run: deno check index.ts
+      - name: Friends function tests
+        working-directory: musie/server/musie-friends
+        run: |
+          deno test friends_test.ts
+          deno check index.ts
 
   ios:
     name: Build, test and package (unsigned .ipa)
@@ -86,6 +91,12 @@ jobs:
           rm -rf Payload Musie.ipa
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/Musie.app Payload/
+          # Ad-hoc sign with the App Group, so sideloading tools carry it over and the widgets
+          # can read what the app is playing. They re-sign with your own identity anyway.
+          test -d Payload/Musie.app/PlugIns/MusieWidgets.appex
+          codesign -f -s - --entitlements Signing/MusieWidgets.entitlements Payload/Musie.app/PlugIns/MusieWidgets.appex
+          codesign -f -s - --entitlements Signing/Musie.entitlements Payload/Musie.app
+          codesign -d --entitlements - Payload/Musie.app | grep -q group.app.musie.player
           zip -qry Musie.ipa Payload
           ls -la Musie.ipa
 

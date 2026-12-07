@@ -86,8 +86,11 @@ enum Theme {
 
     static let rowHeight: CGFloat = 44
     static let titleBarHeight: CGFloat = 30
-    static let screenCorner: CGFloat = 10
-    static let bezelCorner: CGFloat = 16
+    /// Concentric with the bezel: bezel radius minus the 7 pt black ring, so the ring is even all round.
+    /// How one screen gives way to the next: a short cross-fade, the same everywhere.
+    static let screenFade = Animation.easeInOut(duration: 0.35)
+    static let screenCorner: CGFloat = 13
+    static let bezelCorner: CGFloat = 20
     static let playerHeight: CGFloat = 200
 }
 

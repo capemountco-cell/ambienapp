@@ -49,7 +49,7 @@ struct ClickWheel: View {
         Circle()
             .fill(RadialGradient(colors: [.white.opacity(0.08), .white.opacity(0.02)], center: UnitPoint(x: 0.5, y: 0.3), startRadius: 0, endRadius: diameter * 0.6))
             .overlay(Circle().fill(tint.opacity(0.06)))
-            .overlay(Circle().strokeBorder(LinearGradient(colors: [tint.opacity(0.30), tint.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .overlay(Circle().strokeBorder(LinearGradient(colors: [Color.white.opacity(0.22), Color.white.opacity(0.06)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
             .overlay(zoneHighlight)
             .overlay(scrollArc)
             .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
@@ -82,7 +82,7 @@ struct ClickWheel: View {
     private var scrollArc: some View {
         Circle()
             .trim(from: 0, to: Self.arcLength)
-            .stroke(tint.opacity(0.9), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+            .stroke(Color.white.opacity(0.85), style: StrokeStyle(lineWidth: 5, lineCap: .round))
             .frame(width: diameter * 0.8, height: diameter * 0.8)
             // Trim starts at 3 o'clock; WheelMath's 0° is 12 o'clock. Centre the arc on the thumb.
             .rotationEffect(.degrees((arcAngle ?? 0) - 90 - Self.arcLength * 180))
@@ -92,7 +92,8 @@ struct ClickWheel: View {
     }
 
     private func labelColor(_ zone: WheelZone) -> Color {
-        pressedZone == zone ? .white : tint.opacity(0.8)
+        // Labels and icons: soft white on every cover (tinted ones got lost on dark, saturated art).
+        pressedZone == zone ? .white : Color.white.opacity(0.8)
     }
 
     private static func angle(for zone: WheelZone) -> Double? {
@@ -136,7 +137,7 @@ struct ClickWheel: View {
             .fill(.black.opacity(centerPressed ? 0.26 : 0.16))
             .overlay(Circle().fill(tint.opacity(0.05)))
             .overlay(Circle().fill(LinearGradient(colors: [.white.opacity(centerPressed ? 0.02 : 0.06), .clear], startPoint: .top, endPoint: .bottom)))
-            .overlay(Circle().strokeBorder(LinearGradient(colors: [tint.opacity(0.24), tint.opacity(0.06)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .overlay(Circle().strokeBorder(LinearGradient(colors: [Color.white.opacity(0.18), Color.white.opacity(0.05)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
             .overlay(
                 // Inner shadow while held, so the button looks pushed in.
                 Circle()

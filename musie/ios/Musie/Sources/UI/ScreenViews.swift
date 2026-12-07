@@ -6,27 +6,46 @@ import WebKit
 struct DeviceScreen: View {
     @ObservedObject var model: AppModel
     @ObservedObject var player: PlayerController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Changes whenever another screen comes up.
+    private var screenKey: String { "\(model.stack.count)|\(model.screen.title)" }
 
     var body: some View {
         VStack(spacing: 0) {
-            if let pick = player.current, model.screen != .nowPlaying {
-                // In the menus the song keeps playing; the title bar carries it so the list gets the screen.
-                NowPlayingBar(pick: pick, player: player, showVideo: model.settings.showVideo) { model.showNowPlaying() }
-            } else {
-                TitleBar(title: model.screen.title, isHome: model.screen == .main, state: player.state, hasTrack: player.current != nil)
-            }
-            if player.current != nil, model.screen == .nowPlaying, model.settings.showVideo {
-                PlayerDock(player: player) { model.player.stop() }
-            }
             ZStack {
-                content
-                if let busy = model.busy {
-                    BusyOverlay(message: busy)
+                if let pick = player.current, model.screen != .nowPlaying {
+                    // In the menus the song keeps playing; the title bar carries it so the list gets the screen.
+                    NowPlayingBar(pick: pick, player: player, showVideo: model.settings.showVideo) { model.showNowPlaying() }
+                        .transition(.opacity)
+                } else {
+                    TitleBar(title: model.screen.title, isHome: model.screen == .main, state: player.state, hasTrack: player.current != nil)
+                        .transition(.opacity)
                 }
             }
+            // The live video can only sit in one place at a time, so with video on the bar swaps at once.
+            .animation(model.settings.showVideo ? nil : Theme.screenFade, value: model.screen == .nowPlaying)
+            if player.current != nil, model.screen == .nowPlaying, model.settings.showVideo {
+                PlayerDock(player: player)
+            }
+            // Loading never covers the screen: a slim strip under the title bar while the song and
+            // menus stay visible and usable.
+            if let busy = model.busy {
+                BusyStrip(message: busy)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+            ZStack {
+                // Every screen change cross-fades, like the colours do: Cover Flow into Now Playing,
+                // a menu into the next one, and back again.
+                content
+                    .id(screenKey)
+                    .transition(.opacity)
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(reduceMotion ? nil : Theme.screenFade, value: screenKey)
             .overlay(alignment: .bottom) { ToastView(model: model, player: player) }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.busy)
         .background(alignment: .topLeading) {
             // With video off the player still has to live in the window to keep playing: keep it tiny and out of sight.
             if player.current != nil, !model.settings.showVideo {
@@ -69,6 +88,11 @@ struct DeviceScreen: View {
                 IdentifyHeader(state: model.identifyState)
                 MenuList(model: model)
             }
+        case .myCode:
+            VStack(spacing: 0) {
+                FriendCodeCard(code: model.friendProfile?.code)
+                MenuList(model: model)
+            }
         case .liked where !model.likedList.isEmpty:
             CoverFlow(model: model)
         default:
@@ -108,7 +132,7 @@ struct TitleBar: View {
             Color.clear.frame(width: 28, height: 1)
         }
         .foregroundStyle(Theme.titleText)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 14)
         .frame(height: Theme.titleBarHeight)
         .background(LinearGradient(colors: [Theme.titleBarTop, Theme.titleBarBottom], startPoint: .top, endPoint: .bottom))
         .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.18)).frame(height: 0.5) }
@@ -134,7 +158,7 @@ struct NowPlayingBar: View {
                         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                         .allowsHitTesting(false)
                 } else {
-                    AlbumCover(url: player.album?.artworkURL ?? pick.track.thumbnailUrl.flatMap(URL.init(string:)), size: 28, corner: 4)
+                    AlbumCover(url: player.album?.artworkURL ?? pick.track.thumbnailUrl.flatMap(URL.init(string:)), size: 26, corner: 5)
                 }
                 MarqueeText(title: player.album?.title ?? pick.track.title, artist: player.album?.artist ?? AlbumMatch.cleanArtist(pick.track.channel))
                     .frame(maxWidth: .infinity)
@@ -143,7 +167,8 @@ struct NowPlayingBar: View {
                     .frame(width: 16)
             }
             .foregroundStyle(Theme.titleText)
-            .padding(.horizontal, 8)
+            // Clear of the screen's rounded corners.
+            .padding(.horizontal, 14)
             .frame(height: Theme.titleBarHeight + 8)
             .background(LinearGradient(colors: [Theme.titleBarTop, Theme.titleBarBottom], startPoint: .top, endPoint: .bottom))
             .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.18)).frame(height: 0.5) }
@@ -215,27 +240,15 @@ struct MarqueeText: View {
 }
 
 /// YouTube's official embedded player, kept visible (at least 200 pt tall) while a song is loaded.
+/// The video above Now Playing. Settings turns it on and off, so it has no close button of its own.
 struct PlayerDock: View {
     @ObservedObject var player: PlayerController
-    var onClose: () -> Void
 
     var body: some View {
         YouTubePlayerView(webView: player.webView)
             .frame(height: Theme.playerHeight)
             .frame(maxWidth: .infinity)
             .background(Color.black)
-            .overlay(alignment: .topTrailing) {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(Color.black.opacity(0.55)))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Stop and close player")
-            }
     }
 }
 
@@ -298,11 +311,19 @@ struct MenuList: View {
         }
     }
 
+    private var fieldIcon: String {
+        switch model.screen {
+        case .addFriend: return "person.badge.plus"
+        case .friendName: return "person"
+        default: return "magnifyingglass"
+        }
+    }
+
     @ViewBuilder
     private func rowView(_ row: Row, index: Int, selected: Bool) -> some View {
         if row.isTextField {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
+                Image(systemName: fieldIcon)
                     .foregroundStyle(selected ? .white : Theme.accentInk)
                 TextField("", text: $model.text, prompt: Text(row.title).foregroundStyle(selected ? Color.white.opacity(0.8) : Theme.rowSubtext))
                     .focused($fieldFocused)
@@ -312,6 +333,7 @@ struct MenuList: View {
                     .foregroundStyle(selected ? .white : Theme.rowText)
                     .tint(selected ? .white : Theme.accentInk)
                     .autocorrectionDisabled()
+                    .textInputAutocapitalization(model.screen == .addFriend ? .characters : (model.screen == .friendName ? .words : .sentences))
             }
             .padding(.horizontal, 12)
             .frame(minHeight: Theme.rowHeight)
@@ -341,9 +363,9 @@ struct MenuList: View {
                 }
             }
             .contextMenu {
-                if let title = row.removeTitle, let remove = row.trailingAction {
+                if let title = row.removeTitle, let remove = row.removeAction ?? row.trailingAction {
                     Button(role: .destructive, action: remove) {
-                        Label(title, systemImage: "heart.slash")
+                        Label(title, systemImage: row.removeAction != nil ? "person.badge.minus" : "heart.slash")
                     }
                 }
             }
@@ -450,6 +472,15 @@ struct NowPlayingDetail: View {
         }
     }
 
+    private func coverBadge(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 24, height: 24)
+            .background(Circle().fill(.black.opacity(0.55)))
+            .padding(7)
+    }
+
     private var artworkURL: URL? {
         player.album?.artworkURL ?? player.current?.track.thumbnailUrl.flatMap(URL.init(string:))
     }
@@ -481,23 +512,27 @@ struct NowPlayingDetail: View {
                                         .strokeBorder(LinearGradient(colors: [palette.glow1, palette.glow2], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.5)
                                 )
                                 .overlay(alignment: .bottomTrailing) {
-                                    // Stays while the song is on repeat.
-                                    if player.repeatOne {
-                                        Image(systemName: "repeat.1")
-                                            .font(.system(size: 11, weight: .bold))
-                                            .foregroundStyle(.white)
-                                            .padding(6)
-                                            .background(Circle().fill(.black.opacity(0.55)))
-                                            .padding(7)
-                                            .transition(.scale.combined(with: .opacity))
+                                    // One badge in the corner: repeat while the song is on repeat,
+                                    // otherwise a heart if it's in Liked Songs. Repeat wins; the heart
+                                    // fades back once repeat is off.
+                                    let liked = player.current.map { model.likedIds.contains($0.id) } ?? false
+                                    ZStack {
+                                        if player.repeatOne {
+                                            coverBadge("repeat.1").transition(.scale.combined(with: .opacity))
+                                        } else if liked {
+                                            coverBadge("heart.fill").transition(.scale.combined(with: .opacity))
+                                        }
                                     }
+                                    .animation(.spring(response: 0.32, dampingFraction: 0.75), value: player.repeatOne)
+                                    .animation(.spring(response: 0.32, dampingFraction: 0.75), value: liked)
                                 }
                                 .overlay { RepeatFlash(flash: repeatFlash) }
                                 .shadow(color: palette.glow1.opacity(0.55), radius: 26, y: 8)
                                 .contentShape(Rectangle())
                                 .onTapGesture { tapCover() }
                                 .accessibilityAddTraits(.isButton)
-                                .accessibilityLabel(player.repeatOne ? "Album cover. Repeat is on" : "Album cover")
+                                .accessibilityLabel(player.repeatOne ? "Album cover. Repeat is on"
+                                    : (player.current.map { model.likedIds.contains($0.id) } ?? false) ? "Album cover. In Liked Songs" : "Album cover")
                                 .accessibilityHint("Tap to repeat this song, or to stop repeating")
                                 .padding(.bottom, 8)
                             Text(player.album?.title ?? pick.track.title)
@@ -894,7 +929,8 @@ struct IdentifyHeader: View {
                     Text(song.artist).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.accentInk).lineLimit(1)
                     Text(song.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.rowText).lineLimit(2)
                 case let .failed(message):
-                    Text("No match").font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.rowText)
+                    Text(message == IdentifyError.noMatch.errorDescription ? "No match" : "Shazam unavailable")
+                        .font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.rowText)
                     Text(message).font(.system(size: 13)).foregroundStyle(Theme.rowSubtext).lineLimit(3)
                 case .idle:
                     Text("Identify Song").font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.rowText)
@@ -923,20 +959,28 @@ struct IdentifyHeader: View {
     }
 }
 
-struct BusyOverlay: View {
+/// A one-line loading strip under the title bar. It never covers what's on screen.
+struct BusyStrip: View {
     let message: String
 
     var body: some View {
-        VStack(spacing: 10) {
-            ProgressView().tint(Theme.accentInk).controlSize(.large)
+        HStack(spacing: 8) {
+            ProgressView().tint(Theme.accentInk).controlSize(.small)
             Text(message)
-                .font(.system(size: 14, weight: .semibold))
-                .multilineTextAlignment(.center)
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.rowText)
-                .padding(.horizontal, 16)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.screen.opacity(0.94))
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+        .frame(maxWidth: .infinity)
+        .background(Color.black.opacity(0.05))
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.1)).frame(height: 1) }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(message)
+        .accessibilityAddTraits(.updatesFrequently)
     }
 }
 
@@ -1028,10 +1072,10 @@ struct CoverFlow: View {
         let rows = model.rows(for: .liked)
         let ink = palette ?? .neutral
         GeometryReader { geo in
-            let side = min(geo.size.width * 0.52, geo.size.height * 0.46)
-            VStack(spacing: 0) {
-                Spacer(minLength: 6)
-                ZStack {
+            // The cover, its reflection and the caption sit as one group in the middle of the screen.
+            let side = min(geo.size.width * 0.62, geo.size.height * 0.5)
+            VStack(spacing: 12) {
+                ZStack(alignment: .top) {
                     ForEach(Array(items.enumerated()), id: \.element.track.videoId) { i, item in
                         let d = i - centre
                         if abs(d) <= 4 {
@@ -1039,12 +1083,10 @@ struct CoverFlow: View {
                         }
                     }
                 }
-                .frame(width: geo.size.width, height: side * 1.38)
+                .frame(width: geo.size.width, height: side * 1.33, alignment: .top)
                 .contentShape(Rectangle())
                 .gesture(swipe(side: side))
-                Spacer(minLength: 4)
                 caption(rows: rows, ink: ink)
-                Spacer(minLength: 8)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -1097,7 +1139,7 @@ struct CoverFlow: View {
         .rotation3DEffect(.degrees(Double(-sign) * 62), axis: (x: 0, y: 1, z: 0), anchor: .center, perspective: 0.55)
         .scaleEffect(d == 0 ? 1 : 0.84)
         .brightness(d == 0 ? 0 : -min(0.45, 0.16 + Double(distance) * 0.07))
-        .offset(x: x, y: -side * 0.08)
+        .offset(x: x)
         .zIndex(Double(-abs(d)))
         .accessibilityLabel("\(item.track.title), \(item.track.channel)")
         .accessibilityHint("Plays this song")

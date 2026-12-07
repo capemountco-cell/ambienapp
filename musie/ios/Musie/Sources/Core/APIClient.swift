@@ -27,6 +27,30 @@ protocol MusieAPI: Sendable {
     func likes() async throws -> [LikeItem]
     func setLiked(_ liked: Bool, videoId: String) async throws
     func health() async throws -> ServerHealth
+    // Friends: anonymous, by six-character code.
+    func friendProfile() async throws -> FriendProfile
+    func setFriendName(_ name: String) async throws -> FriendProfile
+    func addFriend(code: String) async throws -> FriendSnapshot
+    func friends() async throws -> [FriendSnapshot]
+    func removeFriend(id: String) async throws
+    /// Tells friends what's playing (nil: nothing).
+    func shareNowPlaying(_ song: NowPlayingSnapshot?) async throws
+}
+
+/// Your friend code and the name friends see.
+struct FriendProfile: Codable, Equatable {
+    let code: String
+    let name: String?
+}
+
+/// Fakes and previews needn't know about friends.
+extension MusieAPI {
+    func friendProfile() async throws -> FriendProfile { throw APIError(status: 0, message: "Friends aren't available.") }
+    func setFriendName(_ name: String) async throws -> FriendProfile { throw APIError(status: 0, message: "Friends aren't available.") }
+    func addFriend(code: String) async throws -> FriendSnapshot { throw APIError(status: 0, message: "Friends aren't available.") }
+    func friends() async throws -> [FriendSnapshot] { [] }
+    func removeFriend(id: String) async throws {}
+    func shareNowPlaying(_ song: NowPlayingSnapshot?) async throws {}
 }
 
 protocol TokenStore: Sendable {
@@ -126,6 +150,39 @@ actor HTTPMusieAPI: MusieAPI {
         try await send("GET", "/health", authenticated: false)
     }
 
+    func friendProfile() async throws -> FriendProfile {
+        try await send("GET", "/friends/me")
+    }
+
+    func setFriendName(_ name: String) async throws -> FriendProfile {
+        try await send("POST", "/friends/me", body: ["name": name])
+    }
+
+    func addFriend(code: String) async throws -> FriendSnapshot {
+        struct Wrapper: Decodable { let friend: FriendSnapshot }
+        let w: Wrapper = try await send("POST", "/friends", body: ["code": FriendCode.normalize(code)])
+        return w.friend
+    }
+
+    func friends() async throws -> [FriendSnapshot] {
+        struct Wrapper: Decodable { let friends: [FriendSnapshot] }
+        let w: Wrapper = try await send("GET", "/friends")
+        return w.friends
+    }
+
+    func removeFriend(id: String) async throws {
+        let _: OK = try await send("DELETE", "/friends/\(id)")
+    }
+
+    func shareNowPlaying(_ song: NowPlayingSnapshot?) async throws {
+        var body: [String: Any] = ["clear": true]
+        if let song {
+            body = ["videoId": song.videoId, "title": song.title, "artist": song.artist, "playing": song.isPlaying, "duration": song.duration]
+            if let art = song.artworkURL { body["artworkUrl"] = art }
+        }
+        let _: OK = try await send("POST", "/now-playing", body: body)
+    }
+
     // MARK: Plumbing
 
     private struct OK: Decodable {}
@@ -133,7 +190,9 @@ actor HTTPMusieAPI: MusieAPI {
     private struct Registration: Decodable { let token: String }
 
     func makeRequest(_ method: String, _ path: String, body: [String: Any]?, token: String?) throws -> URLRequest {
-        var request = URLRequest(url: baseURL.appendingPathComponent(String(path.dropFirst())))
+        let isFriends = path.hasPrefix("/friends") || path == "/now-playing"
+        let base = isFriends ? MusieShared.friendsURL(for: baseURL) : baseURL
+        var request = URLRequest(url: base.appendingPathComponent(String(path.dropFirst())))
         request.httpMethod = method
         request.timeoutInterval = 60
         request.setValue("application/json", forHTTPHeaderField: "Accept")
