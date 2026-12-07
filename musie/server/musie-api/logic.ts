@@ -638,6 +638,11 @@ export function popularFirst<T>(items: T[], key: (item: T) => string, views: (it
 
 const TAKE_LABEL = /[\(\[]([^\)\]]*\b(?:sped up|speed up|slowed|reverb|nightcore|remix|version|edit)\b[^\)\]]*)[\)\]]|\s+-\s+(sped up|slowed(?: \+ reverb)?|[^-]*remix|[^-]*version)\s*$/i;
 
+/** True for a title that names another take of a song: "DOD (Sped Up)", "Song - Slowed". */
+export function isTake(c: Candidate): boolean {
+  return TAKE_LABEL.test(c.title.replace(/\s*\|.*$/, ""));
+}
+
 /**
  * Another take of a song ("DOD (Sped Up)") posted by the same channel that posted the song's
  * official release ("JT - DOD (Official Audio)" on JTWORLD). Apple often doesn't list these takes,

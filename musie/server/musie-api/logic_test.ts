@@ -2,6 +2,7 @@ import { assert, assertEquals } from "jsr:@std/assert@1";
 import {
   baseSongKey,
   channelTake,
+  isTake,
   hasSeveralTakes,
   popularFirst,
   parseClock,
@@ -450,4 +451,9 @@ Deno.test("a sped-up take on the artist's own channel is shown even when Apple d
   // Both takes, the most played first (YouTube: 1.29M plays vs 56K).
   const order = popularFirst([{ c: sped, s: "DOD (Sped Up)" }, { c: audio, s: "DOD" }], (x) => baseSongKey(x.s, "JT"), (x) => x.c.views);
   assertEquals(order.map((x) => x.s), ["DOD", "DOD (Sped Up)"]);
+});
+
+Deno.test("titles that name another take of a song", () => {
+  const t = (title: string) => isTake({ videoId: "x", title, channel: "c", description: "", thumbnailUrl: null, durationSeconds: 150, publishedAt: null });
+  assertEquals([t("DOD (Sped Up)"), t("Song - Slowed"), t("JT - DOD (Official Audio)"), t("DOD")], [true, true, false, false]);
 });
