@@ -1,5 +1,8 @@
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import {
+  baseSongKey,
+  hasSeveralTakes,
+  popularFirst,
   parseClock,
   parseSiteSearch,
   canonicalQuery,
@@ -406,4 +409,24 @@ Deno.test("albumFromSongs reads the album from Apple's song results", () => {
   assertEquals(albumFromSongs("un verano", songs), { album: "Un Verano Sin Ti", artist: "Bad Bunny" });
   assertEquals(albumFromSongs("un verano", songs.slice(0, 3)), null);
   assertEquals(albumFromSongs("peaches", songs), null);
+});
+
+Deno.test("the most played take of a song leads, like a sped-up hit", () => {
+  assertEquals(baseSongKey("DOD (Sped Up)", "JT"), baseSongKey("DOD", "JT"));
+  assertEquals(baseSongKey("DOD - Slowed", "JT"), baseSongKey("DOD", "JT"));
+  const cat = (name: string) => ({ trackName: name, artistName: "JT", collectionName: "x", artworkUrl100: null, trackTimeMillis: null });
+  assertEquals(hasSeveralTakes([cat("DOD"), cat("DOD (Sped Up)")]), true);
+  assertEquals(hasSeveralTakes([cat("DOD"), cat("Sideline")]), false);
+  const items = [
+    { k: "jt|dod", name: "DOD", views: 300_000 },
+    { k: "jt|sideline", name: "Sideline", views: 2_000_000 },
+    { k: "jt|dod", name: "DOD (Sped Up)", views: 4_100_000 },
+  ];
+  assertEquals(popularFirst(items, (i) => i.k, (i) => i.views).map((i) => i.name), ["DOD (Sped Up)", "DOD", "Sideline"]);
+});
+
+Deno.test("an official sped-up release isn't marked down", () => {
+  const c = { videoId: "abcdefghijk", title: "DOD (Sped Up)", channel: "JT - Topic", description: "", thumbnailUrl: "", durationSeconds: 140, publishedAt: null };
+  assert(!scoreSong("jt dod", c, 1).tags.includes("edit"));
+  assert(scoreSong("jt dod", { ...c, channel: "speedy edits" }, 1).tags.includes("edit"));
 });

@@ -25,6 +25,9 @@ import {
   searchedArtist,
   artistSongOrder,
   rankArtistSongs,
+  baseSongKey,
+  hasSeveralTakes,
+  popularFirst,
   albumHits,
   type AlbumHit,
   albumSongOrder,
@@ -384,7 +387,9 @@ async function songSearch(typed: string, token: string): Promise<Pick[]> {
   const known = await knownVideos(songs);
   const top = songs.slice(0, 6);
   // (Not for an artist: their known songs are only a few of their hits.)
-  if (!artist && top.length >= 3 && known.has(songKey(top[0])) && top.filter((s) => known.has(songKey(s))).length >= Math.min(4, top.length)) {
+  // (Nor when the search holds two takes of a song, like "DOD" and "DOD (Sped Up)": saved videos
+  // carry no view counts, and the most played take should lead.)
+  if (!artist && !hasSeveralTakes(typedCatalog) && top.length >= 3 && known.has(songKey(top[0])) && top.filter((s) => known.has(songKey(s))).length >= Math.min(4, top.length)) {
     const hits = songs.flatMap((s) => known.get(songKey(s)) ?? []);
     return hits.map((c) => ({
       track: { videoId: c.videoId, title: c.title, channel: c.channel, thumbnailUrl: c.thumbnailUrl, durationSeconds: c.durationSeconds },
@@ -414,7 +419,11 @@ async function songSearch(typed: string, token: string): Promise<Pick[]> {
     const prev = best.get(key);
     if (!prev || o.score > prev.o.score) best.set(key, { c, o, order: prev ? Math.min(prev.order, rank) : rank });
   }
-  const kept = [...best.values()].sort((a, b) => a.order - b.order).slice(0, 12);
+  const kept = popularFirst(
+    [...best.values()].sort((a, b) => a.order - b.order),
+    (k) => baseSongKey(k.o.release!.song, k.o.release!.artist),
+    (k) => k.c.views,
+  ).slice(0, 12);
 
   const releases = kept.map((k) => ({ c: asRelease(k.c, k.o), o: k.o }));
   await saveTracks(releases.map((r) => r.c));
