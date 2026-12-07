@@ -163,10 +163,10 @@ struct AlbumCover: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: corner, style: .continuous).fill(Theme.selectionGradient)
+            RoundedRectangle(cornerRadius: corner, style: .continuous).fill(Theme.coverPlaceholder)
             Image(systemName: "music.note")
                 .font(.system(size: size * 0.4, weight: .bold))
-                .foregroundStyle(.white.opacity(0.85))
+                .foregroundStyle(.white.opacity(0.55))
             if let url {
                 AsyncImage(url: url) { phase in
                     if let image = phase.image {

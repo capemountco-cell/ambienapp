@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// Musie's look: a porcelain player body, a recessed glass screen with a silver title bar and a
-/// violet selection bar, and a soft satin click wheel. Original design, not any vendor's trade dress.
+/// graphite selection bar, and a soft satin click wheel. Original design, not any vendor's trade dress.
 enum Theme {
     static func color(light: UInt32, dark: UInt32) -> Color {
         Color(UIColor { traits in
@@ -79,6 +79,9 @@ enum Theme {
         }
     }
 
+    /// The stand-in cover while art loads (or when a song has none): neutral graphite in both modes,
+    /// so it sits quietly on any album backdrop.
+    static let coverPlaceholder = LinearGradient(colors: [Color(red: 0.29, green: 0.29, blue: 0.31), Color(red: 0.15, green: 0.15, blue: 0.165)], startPoint: .top, endPoint: .bottom)
     static let selectionGradient = LinearGradient(colors: [selectionTop, selectionBottom], startPoint: .top, endPoint: .bottom)
 
     static let rowHeight: CGFloat = 44

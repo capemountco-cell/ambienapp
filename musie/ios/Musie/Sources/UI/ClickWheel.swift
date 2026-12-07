@@ -23,7 +23,7 @@ struct ClickWheel: View {
     @State private var travelled: Double = 0
     @State private var pressedZone: WheelZone?
     @State private var centerPressed = false
-    /// Where the thumb is on the ring while scrolling, for the violet arc that follows it.
+    /// Where the thumb is on the ring while scrolling, for the graphite arc that follows it.
     @State private var arcAngle: Double?
     @State private var holdTask: Task<Void, Never>?
     @State private var scanning = false
@@ -170,7 +170,7 @@ struct ClickWheel: View {
     }
 
     /// A ring button's tap. It plays when the tap is confirmed rather than on touch-down, because
-    /// every scroll also starts on one of the buttons; the violet highlight shows at once instead.
+    /// every scroll also starts on one of the buttons; the graphite highlight shows at once instead.
     private func tapHaptic(for zone: WheelZone) {
         switch zone {
         case .menu:
