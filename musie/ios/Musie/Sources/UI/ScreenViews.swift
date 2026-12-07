@@ -607,9 +607,11 @@ struct InspiredRow: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                Text(isUnavailable ? "No video" : "\(number)")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Theme.rowSubtext)
+                if isUnavailable {
+                    Text("No video")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.rowSubtext)
+                }
             }
             .padding(.vertical, 5)
             .contentShape(Rectangle())
