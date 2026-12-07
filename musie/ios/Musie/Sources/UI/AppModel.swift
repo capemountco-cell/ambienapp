@@ -14,6 +14,7 @@ enum Screen: Hashable {
     case liked
     case history
     case settings
+    case identify
 
     var title: String {
         switch self {
@@ -28,6 +29,7 @@ enum Screen: Hashable {
         case .liked: return "Liked Songs"
         case .history: return "History"
         case .settings: return "Settings"
+        case .identify: return "Identify Song"
         }
     }
 
@@ -60,6 +62,14 @@ struct Row: Identifiable {
     var removeTitle: String? = nil
 }
 
+/// Where Shazam is on the Identify Song screen.
+enum IdentifyState: Equatable {
+    case idle
+    case listening
+    case matched(IdentifiedSong)
+    case failed(String)
+}
+
 /// The whole app state behind the click-wheel UI: a stack of screens with one highlighted row each.
 @MainActor
 final class AppModel: ObservableObject {
@@ -86,6 +96,15 @@ final class AppModel: ObservableObject {
     /// Songs for what's in the search field, scored for relevance; nothing under 50 ever arrives.
     @Published private(set) var live: SearchResponse?
     @Published private(set) var liveLoading = false
+    /// Spelling help for what's typed in Search (free YouTube suggestions, asked by the phone).
+    @Published private(set) var suggestions: [String] = []
+    private var suggestTask: Task<Void, Never>?
+    /// Set while a picked suggestion fills the field, so it doesn't ask for suggestions again.
+    private var fillingSuggestion = false
+    let suggester: Suggesting?
+    @Published private(set) var identifyState: IdentifyState = .idle
+    private var identifyTask: Task<Void, Never>?
+    let identifier: SongIdentifying
     private var liveTask: Task<Void, Never>?
     private var trendingTask: Task<Void, Never>?
     /// How long typing must pause before Musie asks YouTube.
@@ -111,8 +130,10 @@ final class AppModel: ObservableObject {
         "focus without lyrics",
     ]
 
-    init(api: MusieAPI, settings: Settings, store: LocalStore) {
+    init(api: MusieAPI, settings: Settings, store: LocalStore, identifier: SongIdentifying? = nil, suggester: Suggesting? = nil) {
         self.api = api
+        self.suggester = suggester
+        self.identifier = identifier ?? ShazamIdentifier()
         self.settings = settings
         self.store = store
         let player = PlayerController(api: api, settings: settings)
@@ -192,6 +213,7 @@ final class AppModel: ObservableObject {
         edgeBumped = false
         pendingDelete = nil
         guard stack.count > 1 else { return }
+        if screen == .identify { stopListening() }
         stack.removeLast()
         selections.removeLast()
         clampSelection()
@@ -298,7 +320,10 @@ final class AppModel: ObservableObject {
     func rows(for screen: Screen) -> [Row] {
         switch screen {
         case .main:
-            var rows: [Row] = [Row(id: "search", title: "Search", trailing: .chevron) { [weak self] in self?.push(.search) }]
+            var rows: [Row] = [
+                Row(id: "search", title: "Search", trailing: .chevron) { [weak self] in self?.push(.search) },
+                Row(id: "identify", title: "Identify Song", subtitle: "Shazam what's playing around you", trailing: .chevron) { [weak self] in self?.openIdentify() },
+            ]
             if player.current != nil {
                 rows.append(Row(id: "now", title: "Now Playing", trailing: .chevron) { [weak self] in self?.push(.nowPlaying) })
             } else if let last = local.lastResults {
@@ -316,6 +341,11 @@ final class AppModel: ObservableObject {
             var rows = [Row(id: "field", title: Screen.search.textPrompt!, isTextField: true)]
             let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if typed.count >= 2 {
+                rows += suggestions.map { s in
+                    Row(id: "suggest-\(s)", title: s, subtitle: "Suggested search", trailing: .chevron) { [weak self] in
+                        self?.pickSuggestion(s)
+                    }
+                }
                 if let live {
                     if live.picks.isEmpty && !liveLoading {
                         rows.append(Row(id: "none", title: "No matching songs", subtitle: "Musie only shows songs that really match"))
@@ -442,6 +472,9 @@ final class AppModel: ObservableObject {
                 }
             }
 
+        case .identify:
+            return identifyRows()
+
         case .settings:
             return [
                 Row(id: "autoplay", title: "Auto-play Next", trailing: .text(settings.autoplay ? "On" : "Off")) { [weak self] in
@@ -476,6 +509,112 @@ final class AppModel: ObservableObject {
                 },
                 Row(id: "about", title: "About Musie", subtitle: "Music from YouTube · every pick scored for relevance"),
             ]
+        }
+    }
+
+    // MARK: Identify Song (Shazam)
+
+    private func identifyRows() -> [Row] {
+        var rows: [Row] = []
+        switch identifyState {
+        case .listening:
+            rows.append(Row(id: "listening", title: "Listening…", subtitle: "Hold your phone near the music · press to stop", trailing: .none) { [weak self] in
+                self?.stopListening()
+            })
+        case let .matched(song):
+            rows.append(Row(id: "play-match", title: "Play “\(song.title)”", subtitle: song.artist, trailing: .chevron) { [weak self] in
+                self?.playIdentified(song)
+            })
+            rows.append(Row(id: "again", title: "Listen Again", trailing: .chevron) { [weak self] in self?.startListening() })
+            if let url = song.appleMusicURL {
+                rows.append(Row(id: "apple", title: "Open in Apple Music", trailing: .chevron) { UIApplication.shared.open(url) })
+            }
+        case .idle, .failed:
+            rows.append(Row(id: "listen", title: "Tap to Shazam", subtitle: "Musie listens for a few seconds", trailing: .chevron) { [weak self] in
+                self?.startListening()
+            })
+        }
+        let recent = local.identified.filter { song in
+            if case let .matched(current) = identifyState { return current.id != song.id }
+            return true
+        }
+        rows += recent.map { song in
+            Row(id: "found-\(song.id)", title: song.title, subtitle: "\(song.artist) · \(Self.relative(song.identifiedAt))", trailing: .chevron) { [weak self] in
+                self?.playIdentified(song)
+            }
+        }
+        return rows
+    }
+
+    private static func relative(_ date: Date) -> String {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .short
+        return f.localizedString(for: date, relativeTo: Date())
+    }
+
+    /// Opens Identify Song and starts listening straight away: one click, like Shazam.
+    func openIdentify() {
+        push(.identify)
+        startListening()
+    }
+
+    func startListening() {
+        identifyTask?.cancel()
+        // Musie's own music would drown out (or be mistaken for) the song in the room.
+        if player.state == .playing { player.togglePlayPause() }
+        identifyState = .listening
+        selections[selections.count - 1] = 0
+        player.microphoneInUse = true
+        identifyTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                // A newer listen may have taken over; only the last one hands the audio back.
+                if self.identifyState != .listening {
+                    self.player.microphoneInUse = false
+                    self.player.reclaimAudio()
+                }
+            }
+            do {
+                let song = try await self.identifier.identify()
+                guard !Task.isCancelled else { return }
+                self.local.remember(identified: song)
+                self.persist()
+                self.identifyState = .matched(song)
+                Haptics.select()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                self.identifyState = .failed(message)
+                self.toast = message
+            }
+            self.clampSelection()
+        }
+    }
+
+    func stopListening() {
+        guard identifyState == .listening else { return }
+        identifyTask?.cancel()
+        identifyTask = nil
+        identifier.cancel()
+        identifyState = .idle
+        player.microphoneInUse = false
+        player.reclaimAudio()
+    }
+
+    /// Finds the identified song's official video and plays it; the other matches follow.
+    func playIdentified(_ song: IdentifiedSong) {
+        perform("Finding “\(song.title)”…") { [self] in
+            let result = try await api.songs(query: song.query)
+            guard !result.picks.isEmpty else {
+                toast = "Couldn't find “\(song.title)” on YouTube"
+                return
+            }
+            let best = result.picks.firstIndex { AlbumMatch.overlap(song.title, $0.track.title) >= 0.6 } ?? 0
+            local.lastResults = result
+            persist()
+            play(result.picks, at: best, mode: .relevance, query: nil)
         }
     }
 
@@ -522,10 +661,38 @@ final class AppModel: ObservableObject {
         play(result.picks, at: index, mode: .relevance, query: nil)
     }
 
+    /// A suggestion picked: it fills the field and searches straight away, like pressing Return.
+    func pickSuggestion(_ suggestion: String) {
+        suggestTask?.cancel()
+        suggestions = []
+        fillingSuggestion = true
+        text = suggestion
+        fillingSuggestion = false
+        runSearch(suggestion)
+    }
+
+    private func loadSuggestions(_ query: String) {
+        suggestTask?.cancel()
+        guard let suggester, !fillingSuggestion, query.count >= 2 else {
+            suggestions = []
+            return
+        }
+        suggestTask = Task { [weak self] in
+            // Shorter than the search pause: suggestions should keep up with typing.
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            let found = (try? await suggester.suggestions(for: query)) ?? []
+            guard !Task.isCancelled, let self else { return }
+            self.suggestions = found
+            self.clampSelection()
+        }
+    }
+
     private func textChanged() {
         guard screen == .search else { return }
         liveTask?.cancel()
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        loadSuggestions(query)
         clampSelection()
         guard query.count >= 2 else {
             live = nil

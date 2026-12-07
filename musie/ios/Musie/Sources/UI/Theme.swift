@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// Musie's look: a porcelain player body, a recessed glass screen with a silver title bar and a
-/// violet selection bar, and a soft satin click wheel. Original design, not any vendor's trade dress.
+/// graphite selection bar, and a soft satin click wheel. Original design, not any vendor's trade dress.
 enum Theme {
     static func color(light: UInt32, dark: UInt32) -> Color {
         Color(UIColor { traits in
@@ -54,8 +54,12 @@ enum Theme {
     static let rowText = color(light: 0x111113, dark: 0xF2F2F7)
     static let rowSubtext = color(light: 0x6B6B73, dark: 0x9C9CA6)
     static let divider = color(light: 0xE7E7EC, dark: 0x2A2A30)
-    static let selectionTop = Color(UIColor(hex: 0x8A7CFA))
-    static let selectionBottom = Color(UIColor(hex: 0x5B47DE))
+    /// The highlight: graphite, a colourless near-black with a soft lift, so it never clashes with
+    /// a cover's colours. On a dark screen it lifts to a mid graphite so it still shows.
+    static let selectionTop = color(light: 0x3C3C41, dark: 0x55555C)
+    static let selectionBottom = color(light: 0x1E1E21, dark: 0x3A3A40)
+    /// Labels and icons that used to take the highlight colour: near-black, or near-white when dark.
+    static let accentInk = color(light: 0x1C1C1F, dark: 0xE6E6EB)
 
     // Wheel
     static let wheelTop = color(light: 0xFFFFFF, dark: 0x2C2C30)
@@ -75,6 +79,9 @@ enum Theme {
         }
     }
 
+    /// The stand-in cover while art loads (or when a song has none): neutral graphite in both modes,
+    /// so it sits quietly on any album backdrop.
+    static let coverPlaceholder = LinearGradient(colors: [Color(red: 0.29, green: 0.29, blue: 0.31), Color(red: 0.15, green: 0.15, blue: 0.165)], startPoint: .top, endPoint: .bottom)
     static let selectionGradient = LinearGradient(colors: [selectionTop, selectionBottom], startPoint: .top, endPoint: .bottom)
 
     static let rowHeight: CGFloat = 44
@@ -141,5 +148,23 @@ enum Haptics {
     static func nothing() {
         guard enabled else { return }
         soft.impactOccurred(intensity: 0.7)
+    }
+}
+
+/// The text colours a view should use: the standard ones, or on Now Playing the cover-tinted ones.
+struct Ink {
+    var text: Color
+    var subtext: Color
+    static let standard = Ink(text: Theme.rowText, subtext: Theme.rowSubtext)
+}
+
+private struct InkKey: EnvironmentKey {
+    static let defaultValue = Ink.standard
+}
+
+extension EnvironmentValues {
+    var ink: Ink {
+        get { self[InkKey.self] }
+        set { self[InkKey.self] = newValue }
     }
 }

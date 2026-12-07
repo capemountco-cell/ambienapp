@@ -33,6 +33,10 @@ struct AlbumPalette: Hashable {
     var glow3: Color { HSB(h: tertiary.h, s: min(tertiary.s, 0.7), b: 0.48).color }
     /// The dark ground, faintly tinted toward the main colour.
     var base: Color { HSB(h: primary.h, s: isMonochrome ? 0 : 0.35, b: 0.07).color }
+    /// Titles on the album backdrop: near-white with a breath of the cover's hue.
+    var text: Color { isMonochrome ? Color(white: 0.95) : HSB(h: primary.h, s: min(primary.s, 0.06), b: 0.98).color }
+    /// Secondary text (artists, times, hints): a soft tint of the cover's hue, still 4.5:1 on the dark ground.
+    var subtext: Color { isMonochrome ? Color(white: 0.68) : HSB(h: primary.h, s: min(primary.s, 0.22), b: 0.80).color }
     /// Text accents (artist name, section labels): a light tint of the main colour.
     var accent: Color { isMonochrome ? Color(white: 0.86) : HSB(h: primary.h, s: min(primary.s, 0.45), b: 1).color }
 

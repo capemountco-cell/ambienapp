@@ -82,6 +82,25 @@ final class PlayerController: NSObject, ObservableObject {
             let resume = ((note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0) & AVAudioSession.InterruptionOptions.shouldResume.rawValue != 0
             MainActor.assumeIsolated { if ended && resume { self?.resumeIfNeeded(force: true) } }
         }
+        // Headphones unplugged, a Bluetooth speaker dropping out, or iOS restarting its audio:
+        // take the session back so sound comes out of whatever's connected now.
+        for name in [AVAudioSession.routeChangeNotification, AVAudioSession.mediaServicesWereResetNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.reclaimAudio() }
+            }
+        }
+    }
+
+    /// True while Identify Song has the microphone: leave the audio session alone until it's done.
+    var microphoneInUse = false
+
+    /// Back to plain playback with sound, e.g. after Shazam borrowed the microphone.
+    func reclaimAudio() {
+        guard !microphoneInUse else { return }
+        let session = AVAudioSession.sharedInstance()
+        if session.category != .playback { try? session.setCategory(.playback, mode: .default) }
+        try? session.setActive(true)
+        js("typeof loud === 'function' && player && loud()")
     }
 
     private func didEnterBackground() {
@@ -491,16 +510,25 @@ enum YouTubeEmbed {
             playerVars: { playsinline: 1, rel: 0, modestbranding: 1, fs: 0, origin: '\(origin)', widget_referrer: '\(origin)' },
             events: {
               onReady: function(){ ready = true; post({event:'ready'}); },
-              onStateChange: function(e){ post({event:'state', value:e.data}); },
+              onStateChange: function(e){ if (e.data === 1) loud(); post({event:'state', value:e.data}); },
               onError: function(e){ post({event:'error', code:e.data}); }
             }
           });
         }
+        // When WebKit won't let a video start with sound, YouTube quietly starts it muted: the clock
+        // runs but nothing is heard. Musie is a music player, so it always plays with sound.
+        function loud(){
+          try {
+            if (player.isMuted && player.isMuted()) player.unMute();
+            if (player.getVolume && player.getVolume() < 100) player.setVolume(100);
+          } catch(e) {}
+        }
         function loadMusie(id, autoplay){
           if (!ready) return;
-          if (autoplay) { player.loadVideoById(id); } else { player.cueVideoById(id); }
+          if (autoplay) { player.loadVideoById(id); loud(); } else { player.cueVideoById(id); }
         }
         setInterval(function(){
+          if (ready && player.getPlayerState && player.getPlayerState() === 1) loud();
           if (ready && player.getCurrentTime) {
             post({event:'time', current: player.getCurrentTime() || 0, duration: player.getDuration() || 0});
           }

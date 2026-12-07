@@ -46,8 +46,19 @@ struct LocalState: Codable, Equatable {
     var likedIds: [String] = []
     var playlists: [PlaylistSummary] = []
     var lastResults: SearchResponse?
+    /// Songs Shazam named, newest first. Optional so state saved by older builds still loads.
+    var identifiedSongs: [IdentifiedSong]?
 
     static let maxRecent = 8
+    static let maxIdentified = 20
+
+    var identified: [IdentifiedSong] { identifiedSongs ?? [] }
+
+    mutating func remember(identified song: IdentifiedSong) {
+        var list = identified.filter { !($0.title == song.title && $0.artist == song.artist) }
+        list.insert(song, at: 0)
+        identifiedSongs = Array(list.prefix(Self.maxIdentified))
+    }
 
     mutating func remember(search: String) {
         let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
