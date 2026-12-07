@@ -38,6 +38,9 @@ import {
   moodTaste,
   withoutSkipped,
   fallbackSongs,
+  leadArtistKey,
+  likedSong,
+  pickFromLikes,
 } from "./logic.ts";
 
 function cand(id: string, duration: number | null = 200): Candidate {
@@ -505,4 +508,29 @@ Deno.test("fallbackSongs never leaves a clear search empty and skips reactions",
   ]);
   assertEquals(out[0].c.videoId, "bbbbbbbbbbb");
   assert(!out.some((x) => x.c.videoId === "aaaaaaaaaaa"));
+});
+
+Deno.test("auto mix: one song per lead artist", () => {
+  const raw = { brief: "b", name: "n", songs: [
+    { title: "Sin Pijama", artist: "Becky G & NATTI NATASHA", year: 2018 },
+    { title: "Mayores", artist: "Becky G feat. Bad Bunny", year: 2017 },
+    { title: "Heal", artist: "Jamal Roberts", year: 2024 },
+  ] };
+  const out = sanitizeInspired(raw, { title: "", artist: "" }, 1, 25);
+  assertEquals(out.songs.map((s) => s.title), ["Sin Pijama", "Heal"]);
+  assertEquals(leadArtistKey("Hezekiah Walker & The Love Fellowship Choir"), "hezekiah walker");
+});
+
+Deno.test("mixes and moods pick only liked songs, one per artist", () => {
+  const likes = [
+    likedSong("Anitta - Envolver [Official Music Video]", "Anitta"),
+    { title: "Best Of You", artist: "Foo Fighters" },
+    { title: "Best Of You (Live)", artist: "Foo Fighters" },
+    { title: "Sin Pijama", artist: "Becky G & NATTI NATASHA" },
+    { title: "EPA", artist: "Becky G" },
+  ];
+  assertEquals(likes[0], { title: "Envolver", artist: "Anitta" });
+  const out = pickFromLikes({ picks: [1, 2, 9, 3, 1, 4, 0, -1] }, likes, 25);
+  assertEquals(out.map((s) => s.title), ["Best Of You", "Sin Pijama", "Envolver"]);
+  assertEquals(pickFromLikes({ picks: [0, 1, 3] }, likes, 2).length, 2);
 });

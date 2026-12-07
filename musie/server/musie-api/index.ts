@@ -17,6 +17,11 @@ import {
   INSPIRED_PROMPT,
   INSPIRED_SCHEMA,
   type InspiredPlaylist,
+  likedSong,
+  pickFromLikes,
+  PICKS_SCHEMA,
+  LIKES_PROMPT,
+  MOOD_LIKES_PROMPT,
   overlap,
   sanitizeInspired,
   type Candidate,
@@ -786,44 +791,50 @@ async function verifyPlaylist(playlist: InspiredPlaylist): Promise<InspiredPlayl
 /** How many plays in a mood before its playlist is curated again with what they taught. */
 const MOOD_STEP = 3;
 
+type MoodSong = { title: string; artist: string; year: null; album: null; artworkUrl: string | null; videoId: string; durationSeconds: number | null };
+
 /**
- * A playlist for a mood, curated by the AI with its own prompt and checked against Apple's catalog
- * like "Inspired by". Until a listener has played anything in the mood everyone shares one list
- * (cached a week); after that each list is theirs, shaped by what they finished, liked and skipped,
- * and curated again every few plays. `fresh` asks for a new list now.
+ * A playlist for a mood, picked by the AI ONLY from the listener's liked songs (one per artist),
+ * shaped by what they finished, liked and skipped in that mood, and picked again every few plays
+ * or when they like more songs. Every song is the very video they liked, so it plays straight away.
+ * `fresh` asks for a new pick now.
  */
-async function moodPlaylist(deviceId: string, mood: Mood, fresh: boolean): Promise<InspiredPlaylist & { tunedBy: number }> {
+async function moodPlaylist(deviceId: string, mood: Mood, fresh: boolean): Promise<{ seed: { title: string; artist: string }; name: string; brief: string; songs: MoodSong[]; tunedBy: number }> {
+  const likes = await likedTracks(deviceId);
+  if (likes.length === 0) throw new HttpError(400, "Like a few songs first: moods are made from your likes.");
   const rows = await sql`select title, artist, signal from musie.mood_feedback
                          where device_id = ${deviceId} and mood = ${mood.id} order by created_at desc limit 80`;
   const plays = rows.length;
   const step = Math.floor(plays / MOOD_STEP);
-  const personal = plays > 0 || fresh;
-  const key = personal ? `mood:v1:${deviceId}:${mood.id}:${step}${fresh ? `:${Date.now()}` : ""}` : `mood:v1:${mood.id}`;
+  const key = `mood:v2:${deviceId}:${mood.id}:${likes.length}:${likes[0].videoId}:${step}`;
   if (!fresh) {
     const cached = await sql`select payload from musie.search_cache where cache_key = ${key} and created_at > now() - interval '7 days'`;
-    if (cached.length > 0) return { ...(cached[0].payload as InspiredPlaylist), tunedBy: plays };
+    if (cached.length > 0) return { ...cached[0].payload, tunedBy: plays };
   }
   if (!inspiredLimiter.allow(deviceId)) throw new HttpError(429, "That's a lot of playlists. Try again in a bit.");
   const taste = moodTaste(rows as unknown as MoodSignal[]);
-  const seed = { title: mood.name, artist: "Musie" };
-  const raw = await openai(MOOD_PROMPT, {
+  const pool = withoutSkipped(likes, taste.skipped);
+  const raw = await openai(MOOD_LIKES_PROMPT, {
     mood: mood.name,
     sound: mood.sound,
+    liked: pool.map((l, i) => ({ n: i, title: l.title, artist: l.artist })),
     loved: taste.loved,
     skipped: taste.skipped,
-    heard: taste.heard,
-    ...(fresh ? { note: "The listener asked for fresh picks: choose songs not on the heard list." } : {}),
-  }, INSPIRED_SCHEMA);
-  const playlist = sanitizeInspired(raw, seed);
-  playlist.songs = withoutSkipped(playlist.songs, taste.skipped);
-  const checked = await verifyPlaylist(playlist);
-  if (checked.songs.length > 0) {
-    // A fresh list replaces the one this listener sees for this step.
-    const saveKey = personal ? `mood:v1:${deviceId}:${mood.id}:${step}` : key;
-    await sql`insert into musie.search_cache (cache_key, payload) values (${saveKey}, ${sql.json(checked)})
+    ...(fresh ? { note: "The listener asked for fresh picks: choose a different set and order than before where the mood allows." } : {}),
+  }, PICKS_SCHEMA);
+  const chosen = pickFromLikes(raw, pool, 20);
+  const r = raw as { name?: unknown; brief?: unknown };
+  const playlist = {
+    seed: { title: mood.name, artist: "Musie" },
+    name: cleanText(r?.name, 40) || mood.name,
+    brief: cleanText(r?.brief, 300),
+    songs: chosen.map((c): MoodSong => ({ title: c.title, artist: c.artist, year: null, album: null, artworkUrl: c.thumbnailUrl, videoId: c.videoId, durationSeconds: c.durationSeconds })),
+  };
+  if (playlist.songs.length > 0) {
+    await sql`insert into musie.search_cache (cache_key, payload) values (${key}, ${sql.json(playlist)})
               on conflict (cache_key) do update set payload = excluded.payload, created_at = now()`;
   }
-  return { ...checked, tunedBy: plays };
+  return { ...playlist, tunedBy: plays };
 }
 
 /** The official YouTube video for a song by name, or null. Cached a month for everyone. */
@@ -916,18 +927,38 @@ async function createPlaylist(deviceId: string, name: string, mood: string, desc
   });
 }
 
+type LikedTrack = { videoId: string; title: string; artist: string; thumbnailUrl: string | null; durationSeconds: number | null };
+
+/** The listener's liked songs, newest first, each with its clean song and artist name for the AI. */
+async function likedTracks(deviceId: string): Promise<LikedTrack[]> {
+  const rows = await sql`select t.video_id, t.title, t.channel, t.thumbnail_url, t.duration_seconds
+                         from musie.likes l join musie.tracks t on t.video_id = l.video_id
+                         where l.device_id = ${deviceId} order by l.created_at desc limit 300`;
+  return rows.map((r) => ({ videoId: r.video_id, ...likedSong(String(r.title), String(r.channel)), thumbnailUrl: r.thumbnail_url, durationSeconds: r.duration_seconds }));
+}
+
+/**
+ * "Auto Playlist from My Likes": made only of songs the listener liked, one per artist, picked and
+ * put in a flowing order by the AI. Each is the very video they liked: no searching.
+ */
+async function playlistFromLikes(deviceId: string) {
+  const likes = await likedTracks(deviceId);
+  if (likes.length === 0) throw new HttpError(400, "Like a few songs first.");
+  if (!aiLimiter.allow(deviceId)) throw new HttpError(429, "That's a lot of mixing. Try again in a bit.");
+  const raw = await openai(LIKES_PROMPT, { liked: likes.map((l, i) => ({ n: i, title: l.title, artist: l.artist })) }, PICKS_SCHEMA);
+  let chosen = pickFromLikes(raw, likes, 25);
+  // The AI's answer was unusable: one song per artist, newest likes first.
+  if (chosen.length === 0) chosen = pickFromLikes({ picks: likes.map((_, i) => i) }, likes, 25);
+  const r = raw as { name?: unknown; brief?: unknown };
+  const name = `Your Mix: ${cleanText(r?.name, 40) || "Liked Songs"}`.slice(0, 48);
+  const id = await createPlaylist(deviceId, name, "From your likes", cleanText(r?.brief, 300), true, chosen.map((c) => ({ videoId: c.videoId, scorecardId: null })));
+  return await playlistDetail(deviceId, id);
+}
+
 async function generatePlaylist(deviceId: string, requested: string) {
-  let mood = cleanText(requested, 200);
-  let fromLikes = false;
-  if (!mood) {
-    const liked = await sql`select t.title from musie.likes l join musie.tracks t on t.video_id = l.video_id
-                            where l.device_id = ${deviceId} order by l.created_at desc limit 5`;
-    const recent = liked.length > 0 ? liked : await sql`select t.title from musie.history h join musie.tracks t on t.video_id = h.video_id
-                            where h.device_id = ${deviceId} order by h.played_at desc limit 5`;
-    mood = moodFromLikes(recent.map((r) => r.title as string)) ?? "";
-    fromLikes = true;
-    if (!mood) throw new HttpError(400, "Like or play a few songs first, or give the mix a mood.");
-  }
+  const mood = cleanText(requested, 200);
+  if (!mood) return await playlistFromLikes(deviceId);
+  const fromLikes = false;
   const { plan, picks } = await moodSearch(deviceId, mood, [], 0);
   const good = picks.filter((p) => p.scorecard.score >= 55).slice(0, 15);
   const chosen = good.length >= 5 ? good : picks.slice(0, 10);

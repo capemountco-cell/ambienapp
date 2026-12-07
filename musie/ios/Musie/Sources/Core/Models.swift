@@ -70,6 +70,10 @@ struct InspiredSong: Codable, Hashable, Identifiable {
     let year: Int?
     let album: String?
     let artworkUrl: String?
+    /// Set for a song picked from the listener's likes (Mood): the very video they liked, so it
+    /// plays without looking it up.
+    var videoId: String? = nil
+    var durationSeconds: Int? = nil
 
     var id: String { "\(title)|\(artist)".lowercased() }
 }

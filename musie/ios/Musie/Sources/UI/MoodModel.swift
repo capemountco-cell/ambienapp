@@ -160,7 +160,7 @@ final class MoodModel: ObservableObject {
             guard let self else { return }
             defer { self.starting = nil }
             do {
-                let found = try await self.api.playInspired(songs)
+                let found = try await self.lookUp(songs)
                 guard self.playlist == list else { return }
                 if self.activeList != list {
                     self.activeMood = id
@@ -189,6 +189,16 @@ final class MoodModel: ObservableObject {
         if let first = list.songs.indices.first(where: { !unavailable.contains($0) }) { play(at: first) }
     }
 
+    /// The songs' videos: liked songs carry their own; any other is looked up on the server.
+    private func lookUp(_ songs: [InspiredSong]) async throws -> InspiredPlay {
+        if songs.allSatisfy({ $0.videoId != nil }) {
+            return InspiredPlay(picks: songs.map { s in
+                Pick(track: Track(videoId: s.videoId!, title: s.title, channel: s.artist, thumbnailUrl: s.artworkUrl, durationSeconds: s.durationSeconds), scorecard: nil)
+            }, missing: [])
+        }
+        return try await api.playInspired(songs)
+    }
+
     private func record(_ found: InspiredPlay, from start: Int, count: Int) -> [Pick] {
         guard let list = activeList, let mood = activeMood else { return [] }
         let missing = Set(found.missing.map { "\($0.title)|\($0.artist)".lowercased() })
@@ -215,9 +225,9 @@ final class MoodModel: ObservableObject {
         let start = lastQueued + 1
         let songs = Array(list.songs[start...].prefix(2))
         extendTask = Task { [weak self] in
-            guard let api = self?.api else { return }
-            let found = try? await api.playInspired(songs)
-            guard !Task.isCancelled, let self else { return }
+            guard let self else { return }
+            let found = try? await self.lookUp(songs)
+            guard !Task.isCancelled else { return }
             self.extendTask = nil
             guard let found, self.activeList == list else { return }
             let picks = self.record(found, from: start, count: songs.count)
