@@ -13,11 +13,17 @@ enum AlbumMatch {
     private static let noise = ["official", "video", "audio", "lyric", "lyrics", "visualizer", "visualiser", "hd", "4k", "mv", "music"]
 
     /// "FUERZA REGIDA - QUE NO QUEDE HUELLA (LIVE SESSION)" on "FUERZA REGIDA" → ("QUE NO QUEDE HUELLA", "FUERZA REGIDA").
-    static func guess(title: String, channel: String) -> (song: String, artist: String) {
+    /// "Billie Eilish - Topic" → "Billie Eilish", "TaylorSwiftVEVO" → "TaylorSwift".
+    static func cleanArtist(_ channel: String) -> String {
         var artist = channel
         for suffix in [" - Topic", "VEVO", " Official", " Music"] where artist.hasSuffix(suffix) {
             artist = String(artist.dropLast(suffix.count))
         }
+        return artist.trimmingCharacters(in: .whitespaces)
+    }
+
+    static func guess(title: String, channel: String) -> (song: String, artist: String) {
+        var artist = cleanArtist(channel)
         var song = title.replacingOccurrences(of: #"\s*[\(\[][^\)\]]*[\)\]]"#, with: "", options: .regularExpression)
         for dash in [" - ", " – ", " — ", " | "] {
             if let range = song.range(of: dash) {

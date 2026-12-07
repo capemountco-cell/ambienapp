@@ -23,6 +23,8 @@ struct RootView: View {
                     onMenu: { model.menu() },
                     onNext: { model.next() },
                     onPrevious: { model.previous() },
+                    onScanBegin: { model.beginScan($0) },
+                    onScanEnd: { model.endScan() },
                     onPlayPause: { model.playPause() },
                     onSelect: { model.select() }
                 )

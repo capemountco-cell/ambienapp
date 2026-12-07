@@ -122,7 +122,7 @@ struct NowPlayingBar: View {
                 } else {
                     AlbumCover(url: player.album?.artworkURL ?? pick.track.thumbnailUrl.flatMap(URL.init(string:)), size: 28, corner: 4)
                 }
-                MarqueeText(title: player.album?.title ?? pick.track.title, artist: player.album?.artist ?? pick.track.channel)
+                MarqueeText(title: player.album?.title ?? pick.track.title, artist: player.album?.artist ?? AlbumMatch.cleanArtist(pick.track.channel))
                     .frame(maxWidth: .infinity)
                 Image(systemName: player.state == .playing ? "play.fill" : "pause.fill")
                     .font(.system(size: 11, weight: .bold))
@@ -136,7 +136,7 @@ struct NowPlayingBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Now playing: \(player.album?.title ?? pick.track.title) by \(player.album?.artist ?? pick.track.channel)")
+        .accessibilityLabel("Now playing: \(player.album?.title ?? pick.track.title) by \(player.album?.artist ?? AlbumMatch.cleanArtist(pick.track.channel))")
         .accessibilityHint("Opens Now Playing")
     }
 }
@@ -403,7 +403,7 @@ struct NowPlayingDetail: View {
                                     .font(.system(size: 16, weight: .bold))
                                     .foregroundStyle(Theme.rowText)
                                     .lineLimit(2)
-                                Text(player.album?.artist ?? pick.track.channel)
+                                Text(player.album?.artist ?? AlbumMatch.cleanArtist(pick.track.channel))
                                     .font(.system(size: 13))
                                     .foregroundStyle(Theme.rowSubtext)
                                     .lineLimit(1)
@@ -421,7 +421,7 @@ struct NowPlayingDetail: View {
                                 .foregroundStyle(Theme.rowText)
                                 .multilineTextAlignment(.center)
                                 .lineLimit(2)
-                            Text(player.album?.artist ?? pick.track.channel)
+                            Text(player.album?.artist ?? AlbumMatch.cleanArtist(pick.track.channel))
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(Theme.selectionBottom)
                                 .lineLimit(1)

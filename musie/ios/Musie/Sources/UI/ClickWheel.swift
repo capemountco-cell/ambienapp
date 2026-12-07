@@ -10,6 +10,9 @@ struct ClickWheel: View {
     var onMenu: () -> Void
     var onNext: () -> Void
     var onPrevious: () -> Void
+    /// ⏮ (-1) or ⏭ (+1) held down: rewind or fast-forward until released.
+    var onScanBegin: (Int) -> Void = { _ in }
+    var onScanEnd: () -> Void = {}
     var onPlayPause: () -> Void
     var onSelect: () -> Void
 
@@ -20,6 +23,8 @@ struct ClickWheel: View {
     @State private var centerPressed = false
     /// Where the thumb is on the ring while scrolling, for the violet arc that follows it.
     @State private var arcAngle: Double?
+    @State private var holdTask: Task<Void, Never>?
+    @State private var scanning = false
 
     /// Length of the scroll arc as a fraction of the circle (about 25°).
     private static let arcLength = 0.07
@@ -169,6 +174,33 @@ struct ClickWheel: View {
         }
     }
 
+    /// Holding ⏮ or ⏭ for half a second starts rewinding or fast-forwarding.
+    private func startHold(for zone: WheelZone?) {
+        holdTask?.cancel()
+        let direction: Int
+        switch zone {
+        case .next: direction = 1
+        case .previous: direction = -1
+        default: return
+        }
+        holdTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled, lastAngle != nil, travelled <= 12 else { return }
+            scanning = true
+            Haptics.press()
+            onScanBegin(direction)
+        }
+    }
+
+    private func stopHold() {
+        holdTask?.cancel()
+        holdTask = nil
+        if scanning {
+            scanning = false
+            onScanEnd()
+        }
+    }
+
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
@@ -180,6 +212,7 @@ struct ClickWheel: View {
                     lastAngle = WheelMath.angle(of: value.startLocation, center: center)
                     pressedZone = WheelMath.zone(of: value.startLocation, center: center, outerRadius: Double(radius), innerRadius: Double(centerDiameter / 2))
                     Haptics.prepare()
+                    startHold(for: pressedZone)
                 }
                 let angle = WheelMath.angle(of: value.location, center: center)
                 // Ignore the jitter right at the hub where angles are unstable.
@@ -190,16 +223,22 @@ struct ClickWheel: View {
                 if travelled > 12 {
                     pressedZone = nil
                     arcAngle = angle
+                    stopHold()
                 }
+                if scanning { return }
                 let steps = accumulator.add(delta)
                 if steps != 0 { onScroll(steps) }
             }
             .onEnded { value in
+                let wasScanning = scanning
+                stopHold()
                 defer {
                     lastAngle = nil
                     pressedZone = nil
                     arcAngle = nil
                 }
+                // A held ⏮ / ⏭ already rewound or fast-forwarded; releasing it isn't a tap.
+                if wasScanning { return }
                 let moved = hypot(value.translation.width, value.translation.height)
                 guard travelled < 12, moved < 14 else { return }
                 let center = CGPoint(x: radius, y: radius)

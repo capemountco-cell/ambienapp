@@ -418,3 +418,54 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(model.likedIds.contains(pick.id))
     }
 }
+
+// MARK: Scrubbing
+
+final class ScrubberTests: XCTestCase {
+    func testWheelMovesFromTheTargetNotTheStaleTime() {
+        var s = Scrubber()
+        let t0 = Date()
+        XCTAssertEqual(s.step(1, current: 60, duration: 200, now: t0), 62)
+        // The player still reports 60, but the next step builds on 62.
+        XCTAssertEqual(s.step(1, current: 60, duration: 200, now: t0.addingTimeInterval(0.5)), 64)
+        XCTAssertTrue(s.isScrubbing)
+    }
+
+    func testSpinningFasterMovesFurther() {
+        XCTAssertEqual(Scrubber.secondsPerStep(sinceLastStep: nil), 2)
+        XCTAssertEqual(Scrubber.secondsPerStep(sinceLastStep: 0.3), 2)
+        XCTAssertEqual(Scrubber.secondsPerStep(sinceLastStep: 0.1), 4)
+        XCTAssertEqual(Scrubber.secondsPerStep(sinceLastStep: 0.02), 6)
+    }
+
+    func testClampsToTheSong() {
+        var s = Scrubber()
+        XCTAssertEqual(s.move(by: -30, current: 10, duration: 200), 0)
+        XCTAssertEqual(s.move(by: 500, current: 10, duration: 200), 199)
+    }
+
+    func testCommitsOnceThenIgnoresOldTimesUntilThePlayerArrives() {
+        var s = Scrubber()
+        let t0 = Date()
+        _ = s.move(by: 40, current: 60, duration: 200)
+        XCTAssertFalse(s.accept(reported: 60, now: t0))   // still scrubbing
+        XCTAssertEqual(s.commit(now: t0), 100)
+        XCTAssertNil(s.commit(now: t0))                   // only once
+        XCTAssertFalse(s.accept(reported: 60.5, now: t0.addingTimeInterval(0.5)))  // old position
+        XCTAssertTrue(s.accept(reported: 100.4, now: t0.addingTimeInterval(1)))    // arrived
+        XCTAssertTrue(s.accept(reported: 101, now: t0.addingTimeInterval(1.5)))
+    }
+
+    func testGivesUpWaitingAfterThreeSeconds() {
+        var s = Scrubber()
+        let t0 = Date()
+        _ = s.move(by: 40, current: 60, duration: 200)
+        _ = s.commit(now: t0)
+        XCTAssertTrue(s.accept(reported: 61, now: t0.addingTimeInterval(3.5)))
+    }
+
+    func testTopicChannelShowsAsTheArtist() {
+        XCTAssertEqual(AlbumMatch.cleanArtist("Billie Eilish - Topic"), "Billie Eilish")
+        XCTAssertEqual(AlbumMatch.cleanArtist("Bad Bunny"), "Bad Bunny")
+    }
+}

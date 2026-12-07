@@ -188,7 +188,7 @@ final class AppModel: ObservableObject {
     func scroll(by steps: Int) {
         guard steps != 0 else { return }
         if screen == .nowPlaying {
-            player.seek(by: Double(steps) * 5)
+            player.scrub(steps: steps)
             Haptics.tick()
             return
         }
@@ -242,6 +242,15 @@ final class AppModel: ObservableObject {
 
     func previous() {
         player.previous()
+    }
+
+    /// ⏮ / ⏭ held down: rewind (-1) or fast-forward (+1) through the song.
+    func beginScan(_ direction: Int) {
+        player.beginScan(direction)
+    }
+
+    func endScan() {
+        player.endScan()
     }
 
     func submitText() {

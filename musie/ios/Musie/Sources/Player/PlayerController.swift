@@ -148,14 +148,72 @@ final class PlayerController: NSObject, ObservableObject {
         }
     }
 
+    // MARK: Seeking
+
+    private var scrubber = Scrubber()
+    private var commitTask: Task<Void, Never>?
+    private var scanTask: Task<Void, Never>?
+
+    /// The wheel on Now Playing: moves the time on screen at once, seeks once the wheel stops.
+    func scrub(steps: Int) {
+        guard current != nil, duration > 0 else { return }
+        currentTime = scrubber.step(steps, current: currentTime, duration: duration)
+        scheduleCommit(after: 0.3)
+    }
+
+    /// Held ⏮ (-1) or ⏭ (+1): rewinds or fast-forwards, faster the longer it's held, like an iPod.
+    func beginScan(_ direction: Int) {
+        guard current != nil, duration > 0, direction != 0 else { return }
+        scanTask?.cancel()
+        commitTask?.cancel()
+        scanTask = Task { [weak self] in
+            var ticks = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                let speed: Double = ticks < 8 ? 2 : ticks < 20 ? 4 : 8
+                self.currentTime = self.scrubber.move(by: Double(direction) * speed, current: self.currentTime, duration: self.duration)
+                if ticks % 2 == 0 { Haptics.tick() }
+                ticks += 1
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+        }
+    }
+
+    func endScan() {
+        scanTask?.cancel()
+        scanTask = nil
+        commitSeek()
+    }
+
     func seek(by seconds: Double) {
         guard current != nil, duration > 0 else { return }
-        seek(to: min(max(0, currentTime + seconds), max(0, duration - 1)))
+        currentTime = scrubber.move(by: seconds, current: currentTime, duration: duration)
+        commitSeek()
     }
 
     func seek(to seconds: Double) {
+        commitTask?.cancel()
+        scrubber.reset()
         currentTime = seconds
-        js("player && player.seekTo && player.seekTo(\(seconds), true)")
+        _ = scrubber.move(by: 0, current: seconds, duration: max(duration, seconds + 1))
+        commitSeek()
+    }
+
+    private func scheduleCommit(after delay: Double) {
+        commitTask?.cancel()
+        commitTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.commitSeek()
+        }
+    }
+
+    private func commitSeek() {
+        commitTask?.cancel()
+        commitTask = nil
+        guard let t = scrubber.commit() else { return }
+        currentTime = t
+        js("player && player.seekTo && player.seekTo(\(t), true)")
     }
 
     func stop() {
@@ -232,6 +290,9 @@ final class PlayerController: NSObject, ObservableObject {
 
     private func startCurrent(autoplay: Bool, logPlay: Bool = true) {
         guard let pick = current else { return }
+        scanTask?.cancel()
+        commitTask?.cancel()
+        scrubber.reset()
         currentTime = 0
         duration = Double(pick.track.durationSeconds ?? 0)
         state = .loading
@@ -289,7 +350,7 @@ final class PlayerController: NSObject, ObservableObject {
         case "time":
             let t = (body["current"] as? Double) ?? 0
             let d = (body["duration"] as? Double) ?? 0
-            if abs(t - currentTime) > 0.25 { currentTime = t }
+            if scrubber.accept(reported: t), abs(t - currentTime) > 0.25 { currentTime = t }
             if d > 0, abs(d - duration) > 0.5 { duration = d }
         case "error":
             // 2 bad id, 5 HTML5 error, 100 removed, 101/150 embedding disabled by the owner: skip it.
