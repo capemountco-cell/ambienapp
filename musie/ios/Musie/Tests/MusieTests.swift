@@ -506,8 +506,10 @@ final class InspiredTests: XCTestCase {
     }
 
     /// Waits (up to two seconds) for async work on the main actor to settle.
-    func eventually(_ condition: () -> Bool) async {
-        for _ in 0..<100 where !condition() {
+    func eventually(_ condition: @escaping () -> Bool) async {
+        var tries = 0
+        while tries < 100, !condition() {
+            tries += 1
             try? await Task.sleep(for: .milliseconds(20))
         }
     }
