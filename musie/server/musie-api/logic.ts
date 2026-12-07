@@ -579,3 +579,49 @@ export function catalogMatch(song: { title: string; artist: string }, catalog: C
   }
   return best && best.fit >= 1.1 ? best.s : null;
 }
+
+/** Lower-case letters and digits only, accents dropped: for comparing names. */
+export function plainKey(text: string): string {
+  return text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim().slice(0, 80);
+}
+
+/** One key per song in Apple's catalog, the same for every album it appears on. */
+export function songKey(s: { trackName: string; artistName: string }): string {
+  return `${plainKey(s.artistName)}|${plainKey(s.trackName.replace(VERSION_SUFFIX, ""))}`;
+}
+
+const VERSION_SUFFIX = /\s*[\(\[](feat\.?|ft\.?|with)\b[^\)\]]*[\)\]]/gi;
+
+/** Apple's songs, one per song (the first album wins), in Apple's order. */
+export function uniqueSongs(catalog: CatalogSong[]): CatalogSong[] {
+  const seen = new Set<string>();
+  return catalog.filter((s) => {
+    const k = songKey(s);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+/**
+ * The YouTube search to run for what was typed. While someone types an artist ("bil", "billie",
+ * "billie e"), Apple's catalog already shows who they mean: most of its top results are by one
+ * artist whose name starts with the words typed. Every such prefix then shares one YouTube search
+ * (and its cache) under the artist's full name instead of spending one search per keystroke.
+ */
+export function canonicalQuery(query: string, catalog: CatalogSong[]): string {
+  const q = plainKey(query);
+  if (!q) return query;
+  const counts = new Map<string, number>();
+  for (const s of catalog.slice(0, 10)) {
+    const a = plainKey(s.artistName);
+    counts.set(a, (counts.get(a) ?? 0) + 1);
+  }
+  let artist = "", n = 0;
+  for (const [a, c] of counts) if (c > n) [artist, n] = [a, c];
+  if (n < 3 || artist === q) return query;
+  const words = q.split(" "), names = artist.split(" ");
+  const prefix = artist.startsWith(q) ||
+    (words.length <= names.length && words.every((w, i) => names[i].startsWith(w)));
+  return prefix ? artist : query;
+}
