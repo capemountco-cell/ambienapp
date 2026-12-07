@@ -1031,13 +1031,37 @@ export const PICKS_SCHEMA = {
   },
 };
 
-export const LIKES_PROMPT = `You build a playlist for a listener using ONLY the songs they liked.
+export const LIKES_PROMPT = `You are a music curator. You get the songs a listener liked. Build them a playlist of NEW songs they will love: real, released songs that are NOT on their liked list.
 
-You get their liked songs, numbered from 0. Pick from that list and nothing else: never add a song that isn't on it.
-- Exactly one song per artist: when an artist has several liked songs, keep the one that fits the playlist best (the studio version over a live or lyric upload).
-- Use up to 25 songs; with fewer artists than that, one song from every artist.
-- Order them so the playlist flows: group songs that sound alike, and move gently between genres.
-Return their numbers in that order as picks, a one-sentence brief on the playlist's sound, and a short, evocative name (2-4 words, no quotes).`;
+First write the brief: one sentence on the sound you are going for, drawn from what their likes have in common (genres, eras, languages, energy).
+Then pick 30 songs:
+- Never a song from the liked list, and never another version of one (live, remix, sped up, acoustic).
+- Real, released studio songs with their official title and main credited artist as streaming services list them. Never invent a song.
+- Exactly one song per artist. Mostly artists the listener hasn't liked yet who sound like their likes, plus a few lesser-known songs by artists they already like.
+- Match the mix of their likes: if they like Latin and R&B, the playlist is Latin and R&B in about the same share.
+- Order them so the playlist flows, the closest fits first.
+Also give the playlist a short, evocative name (2-4 words, no quotes).`;
+
+export const TYPED_MOOD_PROMPT = `You are a music curator. A listener typed a mood, scene or vibe. You also get the songs they liked. Build them a playlist of NEW songs that fits the mood perfectly AND their taste, so they discover music they will love.
+
+First write the brief: one sentence on the sound you are going for: the mood, as heard through what their likes have in common (genres, languages, eras, energy). If they like Latin and R&B, a club playlist is Latin and R&B club songs in about that share. With no likes, pick the strongest fits for the mood.
+Then pick 30 songs:
+- Exactly one song per artist: 30 different artists. Never two songs by the same artist, including features.
+- Real, released studio songs with their official title and main credited artist as streaming services list them. Never invent a song.
+- Every song must fit the mood. Mostly artists the listener hasn't liked yet who sound like their likes, plus a few lesser-known songs by artists they already like.
+- Never a song from the liked list, and never another version of one (live, remix, sped up, acoustic).
+- Order them so the playlist flows, the strongest fits first.
+Also give the playlist a short, evocative name (2-4 words, no quotes).`;
+
+/** Songs the listener liked, by song and lead artist, to keep them out of a "new songs" playlist. */
+export function likedKeys(likes: { title: string; artist: string }[]): Set<string> {
+  return new Set(likes.map((l) => `${leadArtistKey(l.artist) || plainKey(l.artist)}|${plainWords(l.title.replace(TAKE_TAG, "")).join(" ")}`));
+}
+
+/** True when the song is one of the listener's likes (any take of it). */
+export function isLiked(song: { title: string; artist: string }, keys: Set<string>): boolean {
+  return keys.has(`${leadArtistKey(song.artist) || plainKey(song.artist)}|${plainWords(song.title.replace(TAKE_TAG, "")).join(" ")}`);
+}
 
 export const MOOD_LIKES_PROMPT = `You build a playlist for one mood using ONLY the songs the listener liked.
 

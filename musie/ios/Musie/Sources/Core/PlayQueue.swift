@@ -23,6 +23,9 @@ struct PlayQueue: Codable, Equatable {
     private(set) var mode: QueueMode = .relevance
     private(set) var query: String?
     private(set) var round = 0
+    /// The playlist being played (a saved or AI playlist, Liked Songs), or nil. While set, what comes
+    /// next is only that playlist's songs, in its order.
+    private(set) var playlist: String?
 
     var current: Pick? {
         guard let i = currentIndex, picks.indices.contains(i) else { return nil }
@@ -32,11 +35,12 @@ struct PlayQueue: Codable, Equatable {
     var allIds: [String] { picks.map(\.id) }
     var isEmpty: Bool { picks.isEmpty }
 
-    mutating func load(_ newPicks: [Pick], startAt index: Int, mode: QueueMode, query: String?) {
+    mutating func load(_ newPicks: [Pick], startAt index: Int, mode: QueueMode, query: String?, playlist: String? = nil) {
         var seen = Set<String>()
         picks = newPicks.filter { seen.insert($0.id).inserted }
         self.mode = mode
         self.query = query
+        self.playlist = playlist
         round = 0
         played = []
         currentIndex = nil
@@ -90,6 +94,12 @@ struct PlayQueue: Codable, Equatable {
     func upNext(threshold: Int) -> Pick? {
         if case let .play(i) = nextDecision(threshold: threshold, allowRefill: false) { return picks[i] }
         return nil
+    }
+
+    /// The playlist's songs after the one playing, in the playlist's order (empty when not playing a playlist).
+    var playlistAhead: [Pick] {
+        guard playlist != nil else { return [] }
+        return Array(picks.dropFirst((currentIndex ?? -1) + 1))
     }
 
     /// Moves to `index` and records it as played.

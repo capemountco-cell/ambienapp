@@ -372,8 +372,8 @@ final class AppModel: ObservableObject {
             return
         }
         if screen == .podcastEpisode {
-            podcast.cycleRate()
-            Haptics.press()
+            // As the centre button likes a song, it follows the show of the episode playing.
+            if let show = showPlaying { toggleFollow(show) }
             return
         }
         activate(selection)
@@ -471,15 +471,15 @@ final class AppModel: ObservableObject {
             var rows: [Row] = [
                 Row(id: "search", title: "Search", trailing: .chevron) { [weak self] in self?.push(.search) },
             ]
+            if player.current == nil, let last = local.lastResults {
+                rows.append(Row(id: "last", title: "Last Search", subtitle: last.query, trailing: .chevron) { [weak self] in self?.push(.results(last)) })
+            }
+            rows.append(Row(id: "mixes", title: "Playlists", trailing: .chevron) { [weak self] in self?.openPlaylists() })
             // Moods are made from your likes: with none yet there is nothing to make them from.
             if !likedIds.isEmpty {
                 rows.append(Row(id: "moods", title: "Mood", subtitle: "Your likes, picked for a mood", trailing: .chevron) { [weak self] in self?.openMoods() })
             }
-            if player.current == nil, let last = local.lastResults {
-                rows.append(Row(id: "last", title: "Last Search", subtitle: last.query, trailing: .chevron) { [weak self] in self?.push(.results(last)) })
-            }
             rows += [
-                Row(id: "mixes", title: "Playlists", trailing: .chevron) { [weak self] in self?.openPlaylists() },
                 Row(id: "liked", title: "Liked Songs", trailing: .chevron) { [weak self] in self?.openLiked() },
                 Row(id: "history", title: "History", trailing: .chevron) { [weak self] in self?.openHistory() },
                 Row(id: "podcasts", title: "Podcasts", subtitle: podcastsSubtitle, trailing: .chevron) { [weak self] in self?.openPodcasts() },
@@ -600,12 +600,12 @@ final class AppModel: ObservableObject {
             var rows: [Row] = []
             if !p.items.isEmpty {
                 rows.append(Row(id: "play", title: "Play All", subtitle: p.description.isEmpty ? nil : p.description, trailing: .chevron) { [weak self] in
-                    self?.play(p.items, at: 0, mode: .sequential, query: nil)
+                    self?.play(p.items, at: 0, mode: .sequential, query: nil, playlist: p.name)
                 })
             }
             rows += p.items.enumerated().map { i, item in
                 Row(id: item.id, title: item.track.title, subtitle: item.track.channel, trailing: .chevron) { [weak self] in
-                    self?.play(p.items, at: i, mode: .sequential, query: nil)
+                    self?.play(p.items, at: i, mode: .sequential, query: nil, playlist: p.name)
                 }
             }
             let confirming = pendingDelete == p.id
@@ -621,7 +621,7 @@ final class AppModel: ObservableObject {
             return picks.enumerated().map { i, p in
                 let isLiked = liked.contains(p.id)
                 var row = Row(id: p.id, title: p.track.title, subtitle: p.track.channel, trailing: isLiked ? .heart : .heartOutline) { [weak self] in
-                    self?.play(picks, at: i, mode: .sequential, query: nil)
+                    self?.play(picks, at: i, mode: .sequential, query: nil, playlist: "Liked Songs")
                 }
                 row.trailingAction = { [weak self] in self?.toggleLike(p) }
                 row.removeTitle = isLiked ? "Remove from Liked Songs" : nil
@@ -819,8 +819,15 @@ final class AppModel: ObservableObject {
 
     // MARK: Actions
 
-    func play(_ picks: [Pick], at index: Int, mode: QueueMode, query: String?) {
-        player.play(picks, startAt: index, mode: mode, query: query)
+    /// Plays a song from the playlist that's playing; the songs below it in the playlist follow.
+    func playAhead(_ pick: Pick) {
+        let q = player.queue
+        guard let i = q.allIds.firstIndex(of: pick.id) else { return }
+        player.play(q.picks, startAt: i, mode: q.mode, query: q.query, playlist: q.playlist)
+    }
+
+    func play(_ picks: [Pick], at index: Int, mode: QueueMode, query: String?, playlist: String? = nil) {
+        player.play(picks, startAt: index, mode: mode, query: query, playlist: playlist)
         if screen != .nowPlaying { push(.nowPlaying) }
     }
 
@@ -1146,6 +1153,20 @@ final class AppModel: ObservableObject {
 
     func isFollowing(_ show: PodcastShow) -> Bool { followedShows.contains { $0.id == show.id } }
 
+    /// The show of the episode playing: its full entry when Musie has seen it in a list, else one
+    /// made from the episode.
+    var showPlaying: PodcastShow? {
+        guard let e = podcast.episode else { return nil }
+        let known = (followedShows + podcastTop + (podcastResults ?? [])).first { $0.id == e.showId }
+        return known ?? PodcastShow(id: e.showId, name: e.showName, artist: e.showName, artworkURL: e.artworkURL, genre: nil)
+    }
+
+    /// True when the show of the episode playing is in My Shows.
+    var followingShowPlaying: Bool {
+        guard let id = podcast.episode?.showId else { return false }
+        return followedShows.contains { $0.id == id }
+    }
+
     func toggleFollow(_ show: PodcastShow) {
         if isFollowing(show) {
             followedShows.removeAll { $0.id == show.id }
@@ -1200,7 +1221,7 @@ final class AppModel: ObservableObject {
 
         case .myShows:
             if followedShows.isEmpty {
-                return [Row(id: "pod-none", title: "No shows yet", subtitle: "Open a show and choose Follow")]
+                return [Row(id: "pod-none", title: "No shows yet", subtitle: "Press the centre button on an episode to follow")]
             }
             return followedShows.map { showRow($0) }
 

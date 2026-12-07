@@ -1,5 +1,7 @@
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import {
+  likedKeys,
+  isLiked,
   baseSongKey,
   channelTake,
   isTake,
@@ -533,4 +535,12 @@ Deno.test("mixes and moods pick only liked songs, one per artist", () => {
   const out = pickFromLikes({ picks: [1, 2, 9, 3, 1, 4, 0, -1] }, likes, 25);
   assertEquals(out.map((s) => s.title), ["Best Of You", "Sin Pijama", "Envolver"]);
   assertEquals(pickFromLikes({ picks: [0, 1, 3] }, likes, 2).length, 2);
+});
+
+Deno.test("auto mix leaves out every liked song, any take of it", () => {
+  const keys = likedKeys([{ title: "Stay with Me (feat. Mary J. Blige)", artist: "Sam Smith" }, { title: "Sin Pijama", artist: "Becky G & NATTI NATASHA" }]);
+  assertEquals(isLiked({ title: "Stay With Me", artist: "Sam Smith" }, keys), true);
+  assertEquals(isLiked({ title: "Sin Pijama (Remix)", artist: "Becky G" }, keys), true);
+  assertEquals(isLiked({ title: "Too Good at Goodbyes", artist: "Sam Smith" }, keys), false);
+  assertEquals(isLiked({ title: "Mayores", artist: "Becky G" }, keys), false);
 });

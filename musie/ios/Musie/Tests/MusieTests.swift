@@ -480,9 +480,11 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(model.rows(for: .main).map(\.id).contains("moods"))
         model.toggleLike(makePick("zzzzzzzzzzz", score: 80))
         let ids = model.rows(for: .main).map(\.id)
-        XCTAssertEqual(Array(ids.prefix(2)), ["search", "moods"])
+        // Mood sits right after Playlists.
+        let mixes = try! XCTUnwrap(ids.firstIndex(of: "mixes"))
+        XCTAssertEqual(Array(ids[mixes...].prefix(3)), ["mixes", "moods", "liked"])
         XCTAssertFalse(ids.contains("now"))
-        model.activate(1)
+        model.activate(mixes + 1)
         XCTAssertEqual(model.screen, .moods)
         XCTAssertEqual(model.screen.title, "Mood")
         XCTAssertEqual(model.rows(for: .moods).count, Mood.all.count)
@@ -1105,6 +1107,21 @@ final class PodcastTests: XCTestCase {
         XCTAssertEqual(model.rows(for: .myShows).map(\.id), ["show-42"])
     }
 
+    func testCentreButtonFollowsTheShowPlaying() {
+        let (model, _, library) = makeModel()
+        let e = PodcastEpisode(id: 1, showId: 42, title: "Ep", showName: "Night Signal", audioURL: "https://cdn.example.com/1.mp3", artworkURL: nil, releaseDate: nil, duration: 600, summary: nil)
+        model.playEpisode(e)
+        XCTAssertEqual(model.screen, .podcastEpisode)
+        XCTAssertFalse(model.followingShowPlaying)
+        model.select()
+        XCTAssertTrue(model.followingShowPlaying)
+        XCTAssertEqual(library.followed.map(\.id), [42])
+        XCTAssertEqual(model.rows(for: .myShows).map(\.id), ["show-42"])
+        model.select()
+        XCTAssertFalse(model.followingShowPlaying)
+        XCTAssertTrue(library.followed.isEmpty)
+    }
+
     func testSearchPodcastsListsMatches() async {
         let (model, pods, _) = makeModel()
         model.push(.podcastSearch)
@@ -1210,4 +1227,21 @@ final class ProfileTests: XCTestCase {
         let old = try JSONDecoder().decode(FriendSnapshot.self, from: Data(#"{"id":"b","name":null,"nowPlaying":null,"updatedAt":null,"live":false}"#.utf8))
         XCTAssertNil(AvatarCache.fileName(for: old))
     }
+
+    func testPlaylistUpNextIsOnlyThePlaylistInListOrder() {
+        let picks = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"].map { Pick(track: Track(videoId: $0, title: $0, channel: "x", thumbnailUrl: nil, durationSeconds: nil), scorecard: nil) }
+        var q = PlayQueue()
+        q.load(picks, startAt: 0, mode: .sequential, query: nil, playlist: "Your Mix")
+        XCTAssertEqual(q.playlist, "Your Mix")
+        XCTAssertEqual(q.playlistAhead.map(\.id), ["bbbbbbbbbbb", "ccccccccccc"])
+        XCTAssertEqual(q.upNext(threshold: 0)?.id, "bbbbbbbbbbb")
+        q.start(at: 2)
+        XCTAssertTrue(q.playlistAhead.isEmpty)
+        XCTAssertEqual(q.nextDecision(threshold: 0), .end)
+        var plain = PlayQueue()
+        plain.load(picks, startAt: 0, mode: .sequential, query: nil)
+        XCTAssertNil(plain.playlist)
+        XCTAssertTrue(plain.playlistAhead.isEmpty)
+    }
+
 }

@@ -135,9 +135,9 @@ final class PlayerController: NSObject, ObservableObject {
     // MARK: Queue control
 
     /// Plays `picks` starting at `index`. Mood results use relevance order for what follows.
-    func play(_ picks: [Pick], startAt index: Int, mode: QueueMode, query: String?) {
+    func play(_ picks: [Pick], startAt index: Int, mode: QueueMode, query: String?, playlist: String? = nil) {
         var q = PlayQueue()
-        q.load(picks, startAt: index, mode: mode, query: query)
+        q.load(picks, startAt: index, mode: mode, query: query, playlist: playlist)
         queue = q
         startCurrent(autoplay: true)
     }
