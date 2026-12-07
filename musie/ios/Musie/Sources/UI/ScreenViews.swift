@@ -95,7 +95,7 @@ struct DeviceScreen: View {
                 IdentifyHeader(state: model.identifyState)
                 MenuList(model: model)
             }
-        case .myCode:
+        case .friends:
             VStack(spacing: 0) {
                 FriendCodeCard(code: model.friendProfile?.code)
                 MenuList(model: model)

@@ -20,7 +20,6 @@ enum Screen: Hashable {
     case settings
     case identify
     case friends
-    case myCode
     case addFriend
     case friendName
     case profile
@@ -49,7 +48,6 @@ enum Screen: Hashable {
         case .settings: return "Settings"
         case .identify: return "Identify Song"
         case .friends: return "Friends"
-        case .myCode: return "My Code"
         case .addFriend: return "Add a Friend"
         case .friendName: return "Your Name"
         case .profile: return "Music Profile"
@@ -664,14 +662,6 @@ final class AppModel: ObservableObject {
 
         case .friends:
             return friendRows()
-
-        case .myCode:
-            return [
-                Row(id: "share", title: "Share Code", subtitle: "Send it in Messages or anywhere", trailing: .chevron) { [weak self] in self?.shareCode() },
-                Row(id: "profile", title: "Music Profile", subtitle: profileSubtitle, trailing: .chevron) { [weak self] in
-                    self?.openProfile()
-                },
-            ]
 
         case .addFriend:
             return [
@@ -1400,8 +1390,9 @@ final class AppModel: ObservableObject {
 
     private func friendRows() -> [Row] {
         var rows: [Row] = [
-            Row(id: "mycode", title: "My Code", subtitle: friendProfile.map { FriendCode.display($0.code) } ?? "Getting your code…", trailing: .chevron) { [weak self] in
-                self?.openMyCode()
+            // Your code and QR sit above these rows on the Friends screen itself.
+            Row(id: "share", title: "Share Code", subtitle: "Send it in Messages or anywhere", trailing: .chevron) { [weak self] in
+                self?.shareCode()
             },
             Row(id: "profile", title: "Music Profile", subtitle: profileSubtitle, trailing: .chevron) { [weak self] in
                 self?.openProfile()
@@ -1442,18 +1433,6 @@ final class AppModel: ObservableObject {
         Task {
             await refreshFriends()
             if friendProfile == nil { friendProfile = try? await api.friendProfile() }
-        }
-    }
-
-    func openMyCode() {
-        push(.myCode)
-        guard friendProfile == nil else { return }
-        Task {
-            do {
-                friendProfile = try await api.friendProfile()
-            } catch {
-                toast = error.localizedDescription
-            }
         }
     }
 

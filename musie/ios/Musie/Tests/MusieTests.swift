@@ -1259,7 +1259,7 @@ final class ProfileTests: XCTestCase {
     func testFriendsMenuOffersMusicProfile() {
         let (model, _) = makeModel()
         model.openFriends()
-        XCTAssertEqual(model.rows(for: .friends).map(\.id).prefix(3), ["mycode", "profile", "add"])
+        XCTAssertEqual(model.rows(for: .friends).map(\.id).prefix(3), ["share", "profile", "add"])
         let ids = model.rows(for: .profile).map(\.id)
         XCTAssertEqual(ids.first, "choose")
         XCTAssertTrue(ids.contains("cover"))
