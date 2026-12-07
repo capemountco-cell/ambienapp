@@ -38,10 +38,14 @@ struct RootView: View {
                 // The wheel is glass on the dark body whatever the phone's setting.
                 .environment(\.colorScheme, .dark)
                 .animation(.easeInOut(duration: 1.2), value: player.palette)
-                Spacer(minLength: 12)
+                // Keeps the wheel clear of the home bar on short phones.
+                Spacer(minLength: 28)
             }
             .frame(width: width, height: geo.size.height)
         }
+        // Measure to the phone's real bottom edge, not the top of the home bar, so the wheel sits
+        // midway between the screen and the bottom instead of riding high.
+        .ignoresSafeArea(.container, edges: .bottom)
         // The screen and wheel keep the phone's own light or dark look; only the body goes dark.
         .environment(\.colorScheme, systemScheme)
         .background(
