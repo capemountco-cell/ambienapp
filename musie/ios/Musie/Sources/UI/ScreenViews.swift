@@ -525,7 +525,7 @@ struct RowView: View {
     var body: some View {
         HStack(spacing: 8) {
             if let friend = row.avatar {
-                FriendPhoto(friend: friend, photo: AvatarCache.image(for: friend), size: 34)
+                FriendRowPicture(friend: friend, size: 40)
                     .overlay(Circle().strokeBorder(friend.live ? Color.green : Color.clear, lineWidth: 2))
                     .accessibilityHidden(true)
             }
@@ -554,11 +554,19 @@ struct RowView: View {
         .padding(.vertical, 4)
         .frame(minHeight: Theme.rowHeight)
         .opacity(row.trailing == .heartOutline && !selected ? 0.5 : 1)
+        // A friend who isn't listening right now is greyed out.
+        .grayscale(idleFriend ? 1 : 0)
+        .opacity(idleFriend ? 0.45 : 1)
         .background(selected ? AnyShapeStyle(Theme.selectionGradient) : AnyShapeStyle(Color.clear))
         .overlay(alignment: .bottom) {
             if !selected { Rectangle().fill(Theme.divider).frame(height: 0.5).padding(.leading, 12) }
         }
         .contentShape(Rectangle())
+    }
+
+    private var idleFriend: Bool {
+        guard let friend = row.avatar, !selected else { return false }
+        return !friend.live
     }
 
     @ViewBuilder
@@ -587,6 +595,29 @@ struct RowView: View {
                 .controlSize(.small)
                 .tint(selected ? .white : Theme.rowSubtext)
                 .accessibilityLabel("Loading")
+        }
+    }
+}
+
+/// A friend in the Friends list: their photo; with none, the cover of the song they're playing;
+/// with neither, their initial on their two colours.
+struct FriendRowPicture: View {
+    let friend: FriendSnapshot
+    let size: CGFloat
+
+    var body: some View {
+        if let photo = AvatarCache.image(for: friend) {
+            FriendPhoto(friend: friend, photo: photo, size: size)
+        } else if let art = friend.nowPlaying?.artworkUrl.flatMap(URL.init(string:)) {
+            AsyncImage(url: art) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                FriendPhoto(friend: friend, photo: nil, size: size)
+            }
+            .frame(width: size, height: size)
+            .clipShape(Circle())
+        } else {
+            FriendPhoto(friend: friend, photo: nil, size: size)
         }
     }
 }
