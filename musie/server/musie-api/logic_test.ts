@@ -1,6 +1,16 @@
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import {
+  parseClock,
+  parseSiteSearch,
   canonicalQuery,
+  searchedArtist,
+  artistSongOrder,
+  rankArtistSongs,
+  searchedAlbum,
+  albumKey,
+  albumHits,
+  albumSongOrder,
+  albumFromSongs,
   songKey,
   uniqueSongs,
   keepVerified,
@@ -305,4 +315,95 @@ Deno.test("uniqueSongs keeps one entry per song across albums and featured credi
   const list = uniqueSongs([s("WAP (feat. Megan Thee Stallion)", "Cardi B"), s("WAP", "Cardi B"), s("Bodak Yellow", "Cardi B")]);
   assertEquals(list.map((x) => x.trackName), ["WAP (feat. Megan Thee Stallion)", "Bodak Yellow"]);
   assertEquals(songKey(s("Beyoncé", "Café Tacvba")), "cafe tacvba|beyonce");
+});
+
+Deno.test("parseSiteSearch keeps plain videos with a length from a youtube.com search answer", () => {
+  const video = (videoId: string, title: string, channel: string, length?: string) => ({
+    videoRenderer: { videoId, title: { runs: [{ text: title }] }, ownerText: { runs: [{ text: channel }] },
+      lengthText: length ? { simpleText: length } : undefined, thumbnail: { thumbnails: [{ url: "https://i.ytimg.com/vi/x/default.jpg" }, { url: "https://i.ytimg.com/vi/x/hq720.jpg?sqp=abc" }] } },
+  });
+  const raw = { contents: { twoColumnSearchResultsRenderer: { primaryContents: { sectionListRenderer: { contents: [
+    { itemSectionRenderer: { contents: [
+      video("DyDfgMOUjCI", "Billie Eilish - bad guy", "Billie Eilish", "3:26"),
+      { adSlotRenderer: {} },
+      video("liveLIVElive", "Billie Eilish radio 24/7", "Some Channel"),
+      { shelfRenderer: {} },
+      video("bad id", "x", "y", "1:00"),
+    ] } },
+    { continuationItemRenderer: {} },
+  ] } } } } };
+  const out = parseSiteSearch(raw);
+  assertEquals(out.length, 1);
+  assertEquals(out[0], { videoId: "DyDfgMOUjCI", title: "Billie Eilish - bad guy", channel: "Billie Eilish", description: "", thumbnailUrl: "https://i.ytimg.com/vi/x/hq720.jpg", durationSeconds: 206, publishedAt: null, views: null });
+  assertEquals(parseSiteSearch({}), []);
+  assertEquals(parseClock("1:02:03"), 3723);
+  assertEquals(parseClock("LIVE"), null);
+});
+
+Deno.test("searchedArtist names the artist for a full or partial artist name only", () => {
+  const s = (trackName: string, artistName: string) => ({ trackName, artistName, collectionName: "", artworkUrl100: null, trackTimeMillis: null });
+  const jb = [s("Hold On", "Justin Bieber"), s("Peaches", "Justin Bieber"), s("Sorry", "Justin Bieber"), s("Baby", "Justin Bieber")];
+  assertEquals(searchedArtist("Justin Bieber", jb), "justin bieber");
+  assertEquals(searchedArtist("justin bi", jb), "justin bieber");
+  assertEquals(searchedArtist("justin bieber peaches", jb), null);
+});
+
+Deno.test("artistSongOrder mixes popularity with how recent a song is, without versions or repeats", () => {
+  const s = (trackName: string, releaseDate: string) => ({ trackName, artistName: "Justin Bieber", collectionName: "", artworkUrl100: null, trackTimeMillis: null, releaseDate });
+  const now = Date.parse("2026-12-07T00:00:00Z");
+  const order = artistSongOrder([
+    s("Baby", "2010-01-01T00:00:00Z"), // most popular, old
+    s("Sorry", "2015-10-22T00:00:00Z"),
+    s("Sorry (Live)", "2016-01-01T00:00:00Z"),
+    s("Sorry", "2015-11-13T00:00:00Z"), // same song on the album
+    s("Old Deep Cut", "2009-01-01T00:00:00Z"),
+    s("YUKON", "2026-07-11T00:00:00Z"), // new, less popular
+    s("YUKON (Piano)", "2026-08-01T00:00:00Z"),
+    s("Sorry - Radio Edit", "2016-01-01T00:00:00Z"),
+  ], now).map((x) => x.trackName);
+  assertEquals(order, ["Baby", "Sorry", "YUKON", "Old Deep Cut"]); // the new song passes the older, more popular deep cut
+});
+
+Deno.test("rankArtistSongs lifts all-time hits and new songs over old deep cuts", () => {
+  const now = Date.parse("2026-12-07T00:00:00Z");
+  const songs = [
+    { t: "Ghost", appleIndex: 0, releaseDate: "2021-03-19", views: 400_000_000 },
+    { t: "Old Deep Cut", appleIndex: 1, releaseDate: "2010-01-01", views: 2_000_000 },
+    { t: "Baby", appleIndex: 2, releaseDate: "2010-01-01", views: 3_000_000_000 },
+    { t: "YUKON", appleIndex: 3, releaseDate: "2026-07-11", views: 80_000_000 },
+  ];
+  assertEquals(rankArtistSongs(songs, (s) => s, now).map((s) => s.t), ["Ghost", "Baby", "YUKON", "Old Deep Cut"]);
+});
+
+Deno.test("searchedAlbum finds an album by name, name and artist, or the start of the name", () => {
+  const albums = albumHits({ results: [
+    { collectionId: 1, collectionName: "Sour - Single", artistName: "Echosmith", trackCount: 1 },
+    { collectionId: 2, collectionName: "SOUR", artistName: "Olivia Rodrigo", trackCount: 11 },
+    { collectionId: 3, collectionName: "Un Verano Sin Ti", artistName: "Bad Bunny", trackCount: 23 },
+  ] });
+  const song = (trackName: string, collectionName: string, artistName: string) =>
+    ({ trackName, artistName, collectionName, artworkUrl100: null, trackTimeMillis: null });
+  const songs = [song("drivers license", "SOUR", "Olivia Rodrigo"), song("Sour", "Sour - Single", "Echosmith"),
+    song("Me Porto Bonito", "Un Verano Sin Ti", "Bad Bunny"), song("Tití Me Preguntó", "Un Verano Sin Ti", "Bad Bunny")];
+  assertEquals(searchedAlbum("sour", albums, songs)?.collectionId, 2);
+  assertEquals(searchedAlbum("Sour Olivia Rodrigo", albums, songs)?.collectionId, 2);
+  assertEquals(searchedAlbum("un verano", albums, songs)?.collectionId, 3);
+  // Only one of its songs among Apple's song results: a prefix is not enough.
+  assertEquals(searchedAlbum("un verano", albums, songs.slice(0, 3)), null);
+  assertEquals(searchedAlbum("peaches", albums, songs), null);
+  assertEquals(albumKey("Purpose (Deluxe)"), "purpose");
+});
+
+Deno.test("albumSongOrder keeps track order and drops other versions", () => {
+  const song = (trackName: string) => ({ trackName, artistName: "A", collectionName: "X", artworkUrl100: null, trackTimeMillis: null });
+  assertEquals(albumSongOrder([song("One"), song("Two (Remix)"), song("Three"), song("One (feat. B)")]).map((s) => s.trackName), ["One", "Three"]);
+});
+
+Deno.test("albumFromSongs reads the album from Apple's song results", () => {
+  const song = (collectionName: string, artistName: string) => ({ trackName: "x", artistName, collectionName, artworkUrl100: null, trackTimeMillis: null });
+  const songs = [song("Un Verano Sin Ti", "Bad Bunny"), song("Un Verano Sin Ti", "Bad Bunny & Bomba Estéreo"), song("Número 7", "El Gran Combo"),
+    song("Un Verano Sin Ti", "Bad Bunny"), song("Un Verano - Single", "Happy Face")];
+  assertEquals(albumFromSongs("un verano", songs), { album: "Un Verano Sin Ti", artist: "Bad Bunny" });
+  assertEquals(albumFromSongs("un verano", songs.slice(0, 3)), null);
+  assertEquals(albumFromSongs("peaches", songs), null);
 });

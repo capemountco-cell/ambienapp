@@ -9,6 +9,8 @@ export type Candidate = {
   thumbnailUrl: string | null;
   durationSeconds: number | null;
   publishedAt: string | null;
+  /** All-time views, when the search answer shows them. */
+  views?: number | null;
 };
 
 export type Score = { videoId: string; score: number; reasons: string[]; tags: string[] };
@@ -331,6 +333,8 @@ export type CatalogSong = {
   collectionName: string;
   artworkUrl100: string | null;
   trackTimeMillis: number | null;
+  releaseDate?: string | null;
+  collectionId?: number | null;
 };
 
 export function catalogSongs(raw: unknown): CatalogSong[] {
@@ -344,6 +348,8 @@ export function catalogSongs(raw: unknown): CatalogSong[] {
         collectionName: typeof r.collectionName === "string" ? r.collectionName : "",
         artworkUrl100: typeof r.artworkUrl100 === "string" ? r.artworkUrl100 : null,
         trackTimeMillis: typeof r.trackTimeMillis === "number" ? r.trackTimeMillis : null,
+        releaseDate: typeof r.releaseDate === "string" ? r.releaseDate : null,
+        collectionId: typeof r.collectionId === "number" ? r.collectionId : null,
       }]
       : []
   );
@@ -610,8 +616,17 @@ export function uniqueSongs(catalog: CatalogSong[]): CatalogSong[] {
  * (and its cache) under the artist's full name instead of spending one search per keystroke.
  */
 export function canonicalQuery(query: string, catalog: CatalogSong[]): string {
+  return searchedArtist(query, catalog) ?? query;
+}
+
+/**
+ * The artist a search is for, when it names only an artist (in full or the start of the name):
+ * most of Apple's top results are by one artist whose name starts with the words typed. Null for a
+ * song search ("billie eilish bad guy") or when Apple's answer doesn't point at one artist.
+ */
+export function searchedArtist(query: string, catalog: CatalogSong[]): string | null {
   const q = plainKey(query);
-  if (!q) return query;
+  if (!q) return null;
   const counts = new Map<string, number>();
   for (const s of catalog.slice(0, 10)) {
     const a = plainKey(s.artistName);
@@ -619,9 +634,180 @@ export function canonicalQuery(query: string, catalog: CatalogSong[]): string {
   }
   let artist = "", n = 0;
   for (const [a, c] of counts) if (c > n) [artist, n] = [a, c];
-  if (n < 3 || artist === q) return query;
+  if (n < 3) return null;
+  if (artist === q) return artist;
   const words = q.split(" "), names = artist.split(" ");
   const prefix = artist.startsWith(q) ||
     (words.length <= names.length && words.every((w, i) => names[i].startsWith(w)));
-  return prefix ? artist : query;
+  return prefix ? artist : null;
+}
+
+/** "3:26" or "1:02:03" → seconds, or null. */
+export function parseClock(text: string | undefined | null): number | null {
+  if (!text || !/^\d+(:\d{1,2}){1,2}$/.test(text.trim())) return null;
+  return text.trim().split(":").reduce((total, part) => total * 60 + Number(part), 0);
+}
+
+/**
+ * Videos from a youtube.com search answer (the site's own search endpoint, no API key, no daily
+ * cap). Only plain videos: no shorts, playlists, channels, ads or live streams.
+ */
+export function parseSiteSearch(raw: unknown): Candidate[] {
+  const sections = (raw as any)?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents;
+  if (!Array.isArray(sections)) return [];
+  const out: Candidate[] = [];
+  for (const section of sections) {
+    for (const item of section?.itemSectionRenderer?.contents ?? []) {
+      const v = item?.videoRenderer;
+      const id = v?.videoId;
+      if (typeof id !== "string" || !/^[A-Za-z0-9_-]{11}$/.test(id)) continue;
+      const durationSeconds = parseClock(v.lengthText?.simpleText);
+      if (durationSeconds === null) continue; // live streams and premieres have no length
+      const title = (v.title?.runs ?? []).map((r: any) => r?.text ?? "").join("") || v.title?.simpleText || "";
+      const channel = (v.ownerText?.runs ?? []).map((r: any) => r?.text ?? "").join("");
+      if (!title || !channel) continue;
+      const thumbs = v.thumbnail?.thumbnails;
+      const thumb = Array.isArray(thumbs) && thumbs.length ? String(thumbs[thumbs.length - 1]?.url ?? "").split("?")[0] : "";
+      const viewText = String(v.viewCountText?.simpleText ?? (v.viewCountText?.runs ?? []).map((r: any) => r?.text ?? "").join(""));
+      const viewDigits = viewText.replace(/[^0-9]/g, "");
+      const snippet = (v.detailedMetadataSnippets?.[0]?.snippetText?.runs ?? []).map((r: any) => r?.text ?? "").join("");
+      out.push({
+        videoId: id,
+        title: cleanText(title, 140),
+        channel: cleanText(channel, 80),
+        description: cleanText(snippet, 160),
+        thumbnailUrl: thumb || `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+        durationSeconds,
+        publishedAt: null,
+        views: viewDigits ? Number(viewDigits) : null,
+      });
+    }
+  }
+  return out;
+}
+
+/** More words that mark another take of a song, for an artist's song list. */
+const OTHER_VERSION = /[\(\[-][^\)\]]*\b(piano|stripped|demo|reprise|a cappella|version|mix|edit)\b/i;
+
+/**
+ * An artist's songs, most relevant first: a mix of popularity (Apple's own order for the artist)
+ * and how recent the song is. One entry per song; remixes, live takes, sped-up and other versions
+ * are left out.
+ */
+export function artistSongOrder(catalog: CatalogSong[], now = Date.now()): CatalogSong[] {
+  const songs = uniqueSongs(catalog.filter((s) => !LIVE_OR_EDIT.test(s.trackName) && !OTHER_VERSION.test(s.trackName)));
+  const n = Math.max(1, songs.length);
+  return songs
+    .map((s, i) => {
+      const popular = 1 - i / n;
+      const released = s.releaseDate ? Date.parse(s.releaseDate) : NaN;
+      const years = Number.isFinite(released) ? Math.max(0, (now - released) / 31_557_600_000) : 10;
+      const recent = Math.max(0, 1 - years / 15);
+      return { s, score: popular * 0.75 + recent * 0.25, i };
+    })
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .map((x) => x.s);
+}
+
+/**
+ * Puts an artist's songs in order of relevance: all-time popularity (YouTube views, which favour
+ * the big hits of any year), today's popularity (Apple's order) and how recent the song is.
+ * `appleIndex` is the song's place in Apple's list for the artist.
+ */
+export function rankArtistSongs<T>(
+  items: T[],
+  facts: (item: T) => { appleIndex: number; releaseDate?: string | null; views?: number | null },
+  now = Date.now(),
+): T[] {
+  const all = items.map((item, i) => ({ item, i, f: facts(item) }));
+  const logs = all.map((x) => (x.f.views && x.f.views > 0 ? Math.log10(x.f.views) : null)).filter((x): x is number => x !== null).sort((a, b) => a - b);
+  const top = logs.length ? logs[logs.length - 1] : 1;
+  const low = logs.length ? logs[0] : 0;
+  const median = logs.length ? logs[Math.floor(logs.length / 2)] : 0;
+  const maxIndex = Math.max(1, ...all.map((x) => x.f.appleIndex));
+  return all
+    .map((x) => {
+      const lv = x.f.views && x.f.views > 0 ? Math.log10(x.f.views) : median;
+      const viewed = top > low ? (lv - low) / (top - low) : 0.5;
+      const popular = 1 - x.f.appleIndex / maxIndex;
+      const released = x.f.releaseDate ? Date.parse(x.f.releaseDate) : NaN;
+      const years = Number.isFinite(released) ? Math.max(0, (now - released) / 31_557_600_000) : 10;
+      const recent = Math.max(0, 1 - years / 15);
+      return { ...x, score: viewed * 0.6 + popular * 0.25 + recent * 0.15 };
+    })
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .map((x) => x.item);
+}
+
+// ---------- Album searches ----------
+
+/** One album from Apple's catalog search. */
+export type AlbumHit = { collectionId: number; collectionName: string; artistName: string; trackCount: number };
+
+export function albumHits(raw: unknown): AlbumHit[] {
+  const results = (raw as { results?: unknown[] })?.results;
+  if (!Array.isArray(results)) return [];
+  return results.flatMap((r: any) =>
+    typeof r?.collectionId === "number" && typeof r?.collectionName === "string" && typeof r?.artistName === "string"
+      ? [{ collectionId: r.collectionId, collectionName: r.collectionName, artistName: r.artistName, trackCount: Number(r.trackCount) || 0 }]
+      : []
+  );
+}
+
+/** "Purpose (Deluxe)", "SOUR - EP" → "purpose", "sour": one key for every edition of an album. */
+export function albumKey(name: string): string {
+  return plainKey(name.replace(BRACKETS, " ").replace(/\s+-\s+(single|ep)\s*$/i, ""));
+}
+
+/**
+ * The album a search is for: an album (4 or more songs) among Apple's top album results whose
+ * name is what was typed (with or without the artist), or starts with it. Apple's song results
+ * for the same search must include the album's songs too (two of them when only the start of the
+ * name was typed), so a song search ("peaches") isn't taken for some album that shares its name.
+ */
+export function searchedAlbum(query: string, albums: AlbumHit[], songs: CatalogSong[]): AlbumHit | null {
+  const q = plainKey(query);
+  if (q.length < 3) return null;
+  for (const a of albums.slice(0, 5)) {
+    if (a.trackCount < 4) continue;
+    const k = albumKey(a.collectionName), art = plainKey(a.artistName);
+    if (!k) continue;
+    const named = q === k || q === `${k} ${art}` || q === `${art} ${k}`;
+    const prefix = !named && q.length >= 4 && k.startsWith(`${q} `);
+    if (!named && !prefix) continue;
+    const onAlbum = songs.slice(0, 15).filter((s) => albumKey(s.collectionName) === k && plainKey(s.artistName) === art).length;
+    if (onAlbum >= (named ? 1 : 2)) return a;
+  }
+  return null;
+}
+
+/** An album's songs in track order, one per song, without remixes, live takes and other versions. */
+export function albumSongOrder(catalog: CatalogSong[]): CatalogSong[] {
+  return uniqueSongs(catalog.filter((s) => !LIVE_OR_EDIT.test(s.trackName) && !OTHER_VERSION.test(s.trackName)));
+}
+
+/**
+ * The album a search is for, read from Apple's song results instead (Apple's album search can miss
+ * it: "un verano" finds no "Un Verano Sin Ti", but most of the songs found are from it): three or
+ * more of the top ten songs share an album whose name is what was typed or starts with it.
+ */
+export function albumFromSongs(query: string, songs: CatalogSong[]): { album: string; artist: string } | null {
+  const q = plainKey(query);
+  if (q.length < 4) return null;
+  const groups = new Map<string, { album: string; artists: string[] }>();
+  for (const s of songs.slice(0, 10)) {
+    const k = albumKey(s.collectionName);
+    if (!k || !(k === q || k.startsWith(`${q} `))) continue;
+    const g = groups.get(k) ?? { album: s.collectionName.replace(BRACKETS, "").replace(/\s+-\s+(single|ep)\s*$/i, "").trim(), artists: [] };
+    g.artists.push(s.artistName.replace(/\s+(&|,|x|feat\.?|with)\s.*$/i, "").trim());
+    groups.set(k, g);
+  }
+  for (const g of groups.values()) {
+    if (g.artists.length < 3) continue;
+    const counts = new Map<string, number>();
+    for (const a of g.artists) counts.set(a, (counts.get(a) ?? 0) + 1);
+    const artist = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    return { album: g.album, artist };
+  }
+  return null;
 }
