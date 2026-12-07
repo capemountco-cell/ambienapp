@@ -165,14 +165,23 @@ struct ClickWheel: View {
             .contentShape(Circle())
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
+                    .onChanged { value in
                         if !centerPressed {
                             centerPressed = true
                             Haptics.select()
+                            // The centre button takes its own touches, so the hold starts here,
+                            // not in the ring's gesture.
+                            startCenterHold()
                         }
+                        if hypot(value.translation.width, value.translation.height) >= centerDiameter / 2 { stopHold() }
                     }
                     .onEnded { value in
                         centerPressed = false
+                        let wasHolding = holdingSelect || holdSelectFired
+                        stopHold()
+                        holdSelectFired = false
+                        // A hold that started (or ran its course) isn't a press.
+                        if wasHolding { return }
                         if hypot(value.translation.width, value.translation.height) < centerDiameter / 2 { onSelect() }
                     }
             )
@@ -198,19 +207,8 @@ struct ClickWheel: View {
     private func startHold(for zone: WheelZone?) {
         holdTask?.cancel()
         holdSelectFired = false
-        if zone == .center, canHoldSelect {
-            holdTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 350_000_000)
-                guard !Task.isCancelled, lastAngle != nil, travelled <= 12 else { return }
-                holdingSelect = true
-                Haptics.press()
-                onHoldSelect(true)
-                try? await Task.sleep(nanoseconds: UInt64(Self.holdSelectDuration * 1_000_000_000))
-                guard !Task.isCancelled, holdingSelect else { return }
-                holdingSelect = false
-                holdSelectFired = true
-                onHoldSelectDone()
-            }
+        if zone == .center {
+            startCenterHold()
             return
         }
         let direction: Int
@@ -225,6 +223,26 @@ struct ClickWheel: View {
             scanning = true
             Haptics.press()
             onScanBegin(direction)
+        }
+    }
+
+    /// Holding the centre button: after a short wait a ring fills, and when it completes the hold fires.
+    private func startCenterHold() {
+        holdTask?.cancel()
+        holdSelectFired = false
+        guard canHoldSelect else { return }
+        holdTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            holdingSelect = true
+            Haptics.press()
+            onHoldSelect(true)
+            try? await Task.sleep(nanoseconds: UInt64(Self.holdSelectDuration * 1_000_000_000))
+            guard !Task.isCancelled, holdingSelect else { return }
+            holdingSelect = false
+            holdSelectFired = true
+            Haptics.press()
+            onHoldSelectDone()
         }
     }
 
