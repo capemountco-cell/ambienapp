@@ -116,6 +116,8 @@ final class Settings: ObservableObject {
     @Published var threshold: Int { didSet { defaults.set(threshold, forKey: "threshold") } }
     @Published var haptics: Bool { didSet { defaults.set(haptics, forKey: "haptics") } }
     @Published var theme: BodyTheme { didSet { defaults.set(theme.rawValue, forKey: "theme") } }
+    /// Off by default: Now Playing shows the album cover and the video plays out of sight.
+    @Published var showVideo: Bool { didSet { defaults.set(showVideo, forKey: "showVideo") } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -123,6 +125,7 @@ final class Settings: ObservableObject {
         threshold = defaults.object(forKey: "threshold") as? Int ?? 60
         haptics = defaults.object(forKey: "haptics") as? Bool ?? true
         theme = (defaults.string(forKey: "theme")).flatMap(BodyTheme.init(rawValue:)) ?? .classic
+        showVideo = defaults.object(forKey: "showVideo") as? Bool ?? false
     }
 
     /// Cycles 50 → 60 → … → 90 → 50.

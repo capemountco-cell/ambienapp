@@ -11,11 +11,11 @@ struct DeviceScreen: View {
         VStack(spacing: 0) {
             if let pick = player.current, model.screen != .nowPlaying {
                 // In the menus the song keeps playing; the title bar carries it so the list gets the screen.
-                NowPlayingBar(pick: pick, player: player) { model.showNowPlaying() }
+                NowPlayingBar(pick: pick, player: player, showVideo: model.settings.showVideo) { model.showNowPlaying() }
             } else {
                 TitleBar(title: model.screen.title, isHome: model.screen == .main, state: player.state, hasTrack: player.current != nil)
             }
-            if player.current != nil, model.screen == .nowPlaying {
+            if player.current != nil, model.screen == .nowPlaying, model.settings.showVideo {
                 PlayerDock(player: player) { model.player.stop() }
             }
             ZStack {
@@ -26,6 +26,16 @@ struct DeviceScreen: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottom) { ToastView(model: model, player: player) }
+        }
+        .background(alignment: .topLeading) {
+            // With video off the player still has to live in the window to keep playing: keep it tiny and out of sight.
+            if player.current != nil, !model.settings.showVideo {
+                YouTubePlayerView(webView: player.webView)
+                    .frame(width: 2, height: 2)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
         .background(Theme.screen)
         .clipShape(RoundedRectangle(cornerRadius: Theme.screenCorner, style: .continuous))
@@ -98,16 +108,21 @@ struct TitleBar: View {
 struct NowPlayingBar: View {
     let pick: Pick
     @ObservedObject var player: PlayerController
+    let showVideo: Bool
     var onOpen: () -> Void
 
     var body: some View {
         Button(action: onOpen) {
             HStack(spacing: 8) {
-                YouTubePlayerView(webView: player.webView)
-                    .frame(width: 46, height: 26)
-                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    .allowsHitTesting(false)
-                MarqueeText(title: pick.track.title, artist: pick.track.channel)
+                if showVideo {
+                    YouTubePlayerView(webView: player.webView)
+                        .frame(width: 46, height: 26)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .allowsHitTesting(false)
+                } else {
+                    AlbumCover(url: player.album?.artworkURL ?? pick.track.thumbnailUrl.flatMap(URL.init(string:)), size: 28, corner: 4)
+                }
+                MarqueeText(title: player.album?.title ?? pick.track.title, artist: player.album?.artist ?? pick.track.channel)
                     .frame(maxWidth: .infinity)
                 Image(systemName: player.state == .playing ? "play.fill" : "pause.fill")
                     .font(.system(size: 11, weight: .bold))
@@ -121,8 +136,34 @@ struct NowPlayingBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Now playing: \(pick.track.title) by \(pick.track.channel)")
+        .accessibilityLabel("Now playing: \(player.album?.title ?? pick.track.title) by \(player.album?.artist ?? pick.track.channel)")
         .accessibilityHint("Opens Now Playing")
+    }
+}
+
+/// A square album cover that fills its box; a note on a gradient while it loads or when there's none.
+struct AlbumCover: View {
+    let url: URL?
+    let size: CGFloat
+    let corner: CGFloat
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: corner, style: .continuous).fill(Theme.selectionGradient)
+            Image(systemName: "music.note")
+                .font(.system(size: size * 0.4, weight: .bold))
+                .foregroundStyle(.white.opacity(0.85))
+            if let url {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    }
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .accessibilityLabel("Album cover")
     }
 }
 
@@ -355,18 +396,43 @@ struct NowPlayingDetail: View {
         if let pick = player.current {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .top, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(pick.track.title)
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(Theme.rowText)
-                                .lineLimit(2)
-                            Text(pick.track.channel)
-                                .font(.system(size: 13))
-                                .foregroundStyle(Theme.rowSubtext)
-                                .lineLimit(1)
+                    if model.settings.showVideo {
+                        HStack(alignment: .top, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(player.album?.title ?? pick.track.title)
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(Theme.rowText)
+                                    .lineLimit(2)
+                                Text(player.album?.artist ?? pick.track.channel)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.rowSubtext)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
+                    } else {
+                        // Like a music app: the album cover, then song, artist and album.
+                        VStack(spacing: 3) {
+                            AlbumCover(url: player.album?.artworkURL ?? pick.track.thumbnailUrl.flatMap(URL.init(string:)), size: 176, corner: 10)
+                                .shadow(color: .black.opacity(0.25), radius: 10, y: 6)
+                                .padding(.bottom, 8)
+                            Text(player.album?.title ?? pick.track.title)
+                                .font(.system(size: 18, weight: .heavy))
+                                .foregroundStyle(Theme.rowText)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                            Text(player.album?.artist ?? pick.track.channel)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Theme.selectionBottom)
+                                .lineLimit(1)
+                            if let album = player.album?.album, !album.isEmpty {
+                                Text(album)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.rowSubtext)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
                     }
                     ProgressBar(current: player.currentTime, duration: player.duration)
                     if let next = player.upNext {

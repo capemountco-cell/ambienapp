@@ -19,6 +19,9 @@ final class PlayerController: NSObject, ObservableObject {
     @Published private(set) var duration: Double = 0
     @Published private(set) var isRefilling = false
     @Published var notice: String?
+    /// Apple's catalog entry for the current song (cover, clean title, artist, album), once found.
+    @Published private(set) var album: AlbumInfo?
+    private let albums = AlbumLookup()
 
     let webView: WKWebView
     private let api: MusieAPI
@@ -233,6 +236,13 @@ final class PlayerController: NSObject, ObservableObject {
         duration = Double(pick.track.durationSeconds ?? 0)
         state = .loading
         notice = nil
+        album = nil
+        let albums = self.albums
+        Task { [weak self] in
+            let info = await albums.info(for: pick.track)
+            guard let self, self.current?.id == pick.id else { return }
+            self.album = info
+        }
         load(videoId: pick.id, autoplay: autoplay)
         onQueueChange?(queue)
         if logPlay {

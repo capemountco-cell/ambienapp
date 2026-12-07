@@ -370,6 +370,34 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.screen, .nowPlaying)
     }
 
+    func testAlbumMatchGuessesSongAndArtistFromVideo() {
+        let a = AlbumMatch.guess(title: "FUERZA REGIDA - QUE NO QUEDE HUELLA (LIVE SESSION)", channel: "FUERZA REGIDA")
+        XCTAssertEqual(a.song, "QUE NO QUEDE HUELLA")
+        XCTAssertEqual(a.artist, "FUERZA REGIDA")
+        let b = AlbumMatch.guess(title: "NEW LIFE (feat. Ye)", channel: "Don Toliver - Topic")
+        XCTAssertEqual(b.song, "NEW LIFE")
+        XCTAssertEqual(b.artist, "Don Toliver")
+        let c = AlbumMatch.guess(title: "Billie Eilish - ocean eyes (Official Music Video)", channel: "BillieEilishVEVO")
+        XCTAssertEqual(c.song, "ocean eyes")
+        XCTAssertEqual(c.artist, "Billie Eilish")
+    }
+
+    func testAlbumMatchPicksTheRightArtistAndBigCover() {
+        let results = [
+            AlbumMatch.Result(trackName: "Que No Quede Huella", artistName: "Bronco", collectionName: "A Todo Galope", artworkUrl100: "https://x/a/100x100bb.jpg"),
+            AlbumMatch.Result(trackName: "Que No Quede Huella", artistName: "Fuerza Regida", collectionName: "Pisteando Con La Regida, Vol. 4", artworkUrl100: "https://x/b/100x100bb.jpg"),
+        ]
+        let info = AlbumMatch.best(results, song: "QUE NO QUEDE HUELLA", artist: "FUERZA REGIDA")
+        XCTAssertEqual(info?.album, "Pisteando Con La Regida, Vol. 4")
+        XCTAssertEqual(info?.artworkURL?.absoluteString, "https://x/b/600x600bb.jpg")
+        XCTAssertNil(AlbumMatch.best(results, song: "Something Else Entirely", artist: "Nobody"))
+    }
+
+    func testVideoIsOffByDefault() {
+        let settings = Settings(defaults: UserDefaults(suiteName: "musie-video-\(UUID().uuidString)")!)
+        XCTAssertFalse(settings.showVideo)
+    }
+
     func testRenamedMenus() {
         let (model, _) = makeModel()
         let titles = model.rows(for: .main).map(\.title)
