@@ -44,6 +44,29 @@ enum AlbumMatch {
         return Set(cleaned.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
     }
 
+    /// True when the search is just an artist's name ("justin bieber"), not a song: every word of it
+    /// is in the artist of the top result and of most of the top five, and it names no song title.
+    /// "hold on justin bieber" or "hold on" are song searches.
+    static func isArtistSearch(_ query: String, picks: [Pick]) -> Bool {
+        let q = words(query)
+        let top = Array(picks.prefix(5))
+        guard !q.isEmpty, let first = top.first else { return false }
+        // Letters only, so "justin bieber" also matches a "JustinBieberVEVO" channel.
+        func squash(_ text: String) -> String {
+            text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).filter { $0.isLetter || $0.isNumber }
+        }
+        let squashed = squash(query)
+        func isArtistHit(_ pick: Pick) -> Bool {
+            let guess = guess(title: pick.track.title, channel: pick.track.channel)
+            let artistNames = [guess.artist, cleanArtist(pick.track.channel)]
+            let title = words(guess.song)
+            if !title.isEmpty, q.isSubset(of: title) { return false }
+            return artistNames.contains { q.isSubset(of: words($0)) || (squashed.count >= 3 && squash($0).contains(squashed)) }
+        }
+        guard isArtistHit(first) else { return false }
+        return top.filter(isArtistHit).count * 2 >= top.count
+    }
+
     /// Share of `wanted`'s words found in `candidate`.
     static func overlap(_ wanted: String, _ candidate: String) -> Double {
         let w = words(wanted)

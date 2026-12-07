@@ -739,3 +739,28 @@ final class LikedSongsTests: XCTestCase {
         XCTAssertEqual(model.rows(for: .liked).map(\.id), [a.id])
     }
 }
+
+
+final class ArtistSearchTests: XCTestCase {
+    func pick(_ title: String, _ channel: String) -> Pick {
+        Pick(track: Track(videoId: UUID().uuidString, title: title, channel: channel, thumbnailUrl: nil, durationSeconds: 200), scorecard: nil)
+    }
+
+    var bieber: [Pick] {
+        [pick("Justin Bieber - Hold On (Official Video)", "JustinBieberVEVO"),
+         pick("Somebody to Love", "Justin Bieber - Topic"),
+         pick("YUKON", "JustinBieberVEVO"),
+         pick("Justin Bieber - As Long As You Love Me ft. Big Sean", "JustinBieberVEVO")]
+    }
+
+    func testAnArtistsNameIsAnArtistSearch() {
+        XCTAssertTrue(AlbumMatch.isArtistSearch("Justin bieber", picks: bieber))
+        XCTAssertTrue(AlbumMatch.isArtistSearch("bieber", picks: bieber))
+    }
+
+    func testASongIsNotAnArtistSearch() {
+        XCTAssertFalse(AlbumMatch.isArtistSearch("hold on justin bieber", picks: bieber))
+        XCTAssertFalse(AlbumMatch.isArtistSearch("yukon", picks: bieber))
+        XCTAssertFalse(AlbumMatch.isArtistSearch("songs for a rainy night", picks: bieber))
+    }
+}
