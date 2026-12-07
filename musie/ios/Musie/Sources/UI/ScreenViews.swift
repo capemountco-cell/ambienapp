@@ -497,16 +497,6 @@ struct InspiredSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 5) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 11, weight: .bold))
-                Text(inspired.playlist.map { "INSPIRED BY “\($0.seed.title.uppercased())”" } ?? "INSPIRED BY THIS SONG")
-                    .font(.system(size: 10, weight: .heavy))
-                    .tracking(0.6)
-                    .lineLimit(1)
-            }
-            .foregroundStyle(accent)
-
             if let list = inspired.playlist, !list.songs.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(list.name)
