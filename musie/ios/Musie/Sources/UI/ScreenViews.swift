@@ -93,7 +93,7 @@ struct TitleBar: View {
                 Text("musie")
                     .font(.system(size: 18, weight: .heavy, design: .rounded))
                     .tracking(-0.3)
-                    .foregroundStyle(Theme.selectionBottom)
+                    .foregroundStyle(Theme.accentInk)
                     .accessibilityLabel("Musie")
             } else {
                 Text(title)
@@ -301,14 +301,14 @@ struct MenuList: View {
         if row.isTextField {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .foregroundStyle(selected ? .white : Theme.selectionBottom)
+                    .foregroundStyle(selected ? .white : Theme.accentInk)
                 TextField("", text: $model.text, prompt: Text(row.title).foregroundStyle(selected ? Color.white.opacity(0.8) : Theme.rowSubtext))
                     .focused($fieldFocused)
                     .submitLabel(model.screen == .search ? .go : .done)
                     .onSubmit { model.submitText() }
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(selected ? .white : Theme.rowText)
-                    .tint(selected ? .white : Theme.selectionBottom)
+                    .tint(selected ? .white : Theme.accentInk)
                     .autocorrectionDisabled()
             }
             .padding(.horizontal, 12)
@@ -837,7 +837,7 @@ struct ScorecardHeader: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(pick.track.channel)
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(Theme.selectionBottom)
+                    .foregroundStyle(Theme.accentInk)
                     .lineLimit(1)
                 Text(pick.track.title)
                     .font(.system(size: 15, weight: .semibold))
@@ -872,7 +872,7 @@ struct IdentifyHeader: View {
                     if state == .listening {
                         ForEach(0..<2) { i in
                             Circle()
-                                .stroke(Theme.selectionBottom.opacity(0.5), lineWidth: 2)
+                                .stroke(Theme.accentInk.opacity(0.5), lineWidth: 2)
                                 .frame(width: 64, height: 64)
                                 .scaleEffect(pulse ? 1.6 : 1)
                                 .opacity(pulse ? 0 : 0.8)
@@ -889,7 +889,7 @@ struct IdentifyHeader: View {
                     Text("Listening…").font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.rowText)
                     Text("Shazam is recognising the music").font(.system(size: 13)).foregroundStyle(Theme.rowSubtext)
                 case let .matched(song):
-                    Text(song.artist).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.selectionBottom).lineLimit(1)
+                    Text(song.artist).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.accentInk).lineLimit(1)
                     Text(song.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.rowText).lineLimit(2)
                 case let .failed(message):
                     Text("No match").font(.system(size: 17, weight: .bold)).foregroundStyle(Theme.rowText)
@@ -926,7 +926,7 @@ struct BusyOverlay: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            ProgressView().tint(Theme.selectionBottom).controlSize(.large)
+            ProgressView().tint(Theme.accentInk).controlSize(.large)
             Text(message)
                 .font(.system(size: 14, weight: .semibold))
                 .multilineTextAlignment(.center)

@@ -54,8 +54,12 @@ enum Theme {
     static let rowText = color(light: 0x111113, dark: 0xF2F2F7)
     static let rowSubtext = color(light: 0x6B6B73, dark: 0x9C9CA6)
     static let divider = color(light: 0xE7E7EC, dark: 0x2A2A30)
-    static let selectionTop = Color(UIColor(hex: 0x8A7CFA))
-    static let selectionBottom = Color(UIColor(hex: 0x5B47DE))
+    /// The highlight: graphite, a colourless near-black with a soft lift, so it never clashes with
+    /// a cover's colours. On a dark screen it lifts to a mid graphite so it still shows.
+    static let selectionTop = color(light: 0x3C3C41, dark: 0x55555C)
+    static let selectionBottom = color(light: 0x1E1E21, dark: 0x3A3A40)
+    /// Labels and icons that used to take the highlight colour: near-black, or near-white when dark.
+    static let accentInk = color(light: 0x1C1C1F, dark: 0xE6E6EB)
 
     // Wheel
     static let wheelTop = color(light: 0xFFFFFF, dark: 0x2C2C30)
