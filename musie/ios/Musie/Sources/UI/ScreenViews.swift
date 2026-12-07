@@ -662,24 +662,27 @@ struct InspiredSection: View {
                 if let failed = inspired.failed {
                     Text(failed).font(.system(size: 11)).foregroundStyle(.red)
                 }
+                // A song with no video to play is left out, not shown greyed out.
+                let shown = Array(list.songs.enumerated()).filter { !inspired.unavailable.contains($0.offset) }
                 VStack(spacing: 0) {
-                    ForEach(Array(list.songs.enumerated()), id: \.element.id) { i, song in
+                    ForEach(shown, id: \.element.id) { i, song in
                         InspiredRow(
                             number: i + 1,
                             song: song,
                             isPlaying: inspired.playingIndex == i,
                             isStarting: inspired.starting == i,
-                            isUnavailable: inspired.unavailable.contains(i),
+                            isUnavailable: false,
                             accent: accent
                         ) {
                             Haptics.select()
                             inspired.play(at: i)
                         }
-                        if i < list.songs.count - 1 {
+                        if i != shown.last?.offset {
                             Divider().overlay(Theme.divider).padding(.leading, 52)
                         }
                     }
                 }
+                .animation(.easeOut(duration: 0.3), value: inspired.unavailable)
             } else if inspired.loading {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small).tint(accent)
@@ -851,11 +854,6 @@ struct InspiredRow: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                if isUnavailable {
-                    Text("No video")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(ink.subtext)
-                }
             }
             .padding(.vertical, 5)
             .contentShape(Rectangle())
