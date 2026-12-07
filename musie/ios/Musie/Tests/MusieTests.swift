@@ -949,6 +949,7 @@ final class FriendsTests: XCTestCase {
         XCTAssertEqual(search.url?.absoluteString, "https://x.supabase.co/functions/v1/musie-api/search")
     }
 
+    @MainActor
     func testFriendLine() {
         let song = FriendNowPlaying(videoId: "dQw4w9WgXcQ", title: "Retrograde", artist: "James Blake", artworkUrl: nil, playing: true, duration: 200)
         let live = FriendSnapshot(id: "a", name: "Maya", nowPlaying: song, updatedAt: Date().timeIntervalSince1970, live: true)
