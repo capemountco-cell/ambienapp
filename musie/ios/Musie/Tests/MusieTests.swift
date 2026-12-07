@@ -480,9 +480,11 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(model.rows(for: .main).map(\.id).contains("moods"))
         model.toggleLike(makePick("zzzzzzzzzzz", score: 80))
         let ids = model.rows(for: .main).map(\.id)
-        XCTAssertEqual(Array(ids.prefix(2)), ["search", "moods"])
+        // Mood sits right after Playlists.
+        let mixes = try! XCTUnwrap(ids.firstIndex(of: "mixes"))
+        XCTAssertEqual(Array(ids[mixes...].prefix(3)), ["mixes", "moods", "liked"])
         XCTAssertFalse(ids.contains("now"))
-        model.activate(1)
+        model.activate(mixes + 1)
         XCTAssertEqual(model.screen, .moods)
         XCTAssertEqual(model.screen.title, "Mood")
         XCTAssertEqual(model.rows(for: .moods).count, Mood.all.count)

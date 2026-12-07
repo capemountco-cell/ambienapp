@@ -471,15 +471,15 @@ final class AppModel: ObservableObject {
             var rows: [Row] = [
                 Row(id: "search", title: "Search", trailing: .chevron) { [weak self] in self?.push(.search) },
             ]
+            if player.current == nil, let last = local.lastResults {
+                rows.append(Row(id: "last", title: "Last Search", subtitle: last.query, trailing: .chevron) { [weak self] in self?.push(.results(last)) })
+            }
+            rows.append(Row(id: "mixes", title: "Playlists", trailing: .chevron) { [weak self] in self?.openPlaylists() })
             // Moods are made from your likes: with none yet there is nothing to make them from.
             if !likedIds.isEmpty {
                 rows.append(Row(id: "moods", title: "Mood", subtitle: "Your likes, picked for a mood", trailing: .chevron) { [weak self] in self?.openMoods() })
             }
-            if player.current == nil, let last = local.lastResults {
-                rows.append(Row(id: "last", title: "Last Search", subtitle: last.query, trailing: .chevron) { [weak self] in self?.push(.results(last)) })
-            }
             rows += [
-                Row(id: "mixes", title: "Playlists", trailing: .chevron) { [weak self] in self?.openPlaylists() },
                 Row(id: "liked", title: "Liked Songs", trailing: .chevron) { [weak self] in self?.openLiked() },
                 Row(id: "history", title: "History", trailing: .chevron) { [weak self] in self?.openHistory() },
                 Row(id: "podcasts", title: "Podcasts", subtitle: podcastsSubtitle, trailing: .chevron) { [weak self] in self?.openPodcasts() },
