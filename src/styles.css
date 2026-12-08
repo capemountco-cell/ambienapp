@@ -154,3 +154,19 @@
     color: var(--color-foreground);
   }
 }
+
+/*
+ * Musie paints edge to edge: the page colour runs under the browser's top and bottom bars and
+ * past both ends when you overscroll, so the site never looks cut off. Set here, not in the
+ * player's stylesheet, so it paints before the app loads.
+ */
+html {
+  background-color: #1a1a1c;
+  overscroll-behavior: none;
+}
+body {
+  min-height: 100dvh;
+  background: linear-gradient(180deg, #6b6b6f 0%, #2a2a2d 45%, #1a1a1c 100%) no-repeat;
+  background-color: #1a1a1c;
+  overscroll-behavior: none;
+}
