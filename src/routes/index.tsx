@@ -23,5 +23,11 @@ function Index() {
   // The player needs the browser (YouTube, localStorage), so render it after hydration.
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
-  return mounted ? <MusieApp /> : <div style={{ minHeight: "100dvh" }} />;
+  return (
+    <>
+      <div className="edge-top" aria-hidden="true" />
+      {mounted ? <MusieApp /> : <div style={{ minHeight: "100dvh" }} />}
+      <div className="edge-bottom" aria-hidden="true" />
+    </>
+  );
 }
