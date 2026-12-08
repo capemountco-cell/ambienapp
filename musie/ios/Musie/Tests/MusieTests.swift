@@ -1296,4 +1296,17 @@ final class ProfileTests: XCTestCase {
         XCTAssertTrue(plain.playlistSongs.isEmpty)
     }
 
+    func testAppGroupIsReadFromAResignedProvisioningProfile() {
+        let plist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0"><dict><key>Entitlements</key><dict>
+        <key>com.apple.security.application-groups</key>
+        <array><string>group.other.thing</string><string>group.app.musie.player.ABCDE12345</string></array>
+        </dict></dict></plist>
+        """
+        // A profile is a signed blob around the plist.
+        let profile = Data([0x30, 0x82, 0x01]) + Data(plist.utf8) + Data([0x00, 0xA0])
+        XCTAssertEqual(MusieShared.appGroup(inProvisioningProfile: profile), "group.app.musie.player.ABCDE12345")
+        XCTAssertNil(MusieShared.appGroup(inProvisioningProfile: Data("no plist".utf8)))
+    }
 }
