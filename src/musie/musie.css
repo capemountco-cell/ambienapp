@@ -3,7 +3,7 @@
   min-height: 100dvh;
   display: flex;
   justify-content: center;
-  background: linear-gradient(180deg, #6b6b6f 0%, #2a2a2d 45%, #1a1a1c 100%);
+  background: linear-gradient(180deg, #5f5f63 0, #5f5f63 120px, #2a2a2d 55%, #1a1a1c 100%);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
   -webkit-user-select: none;
   user-select: none;
