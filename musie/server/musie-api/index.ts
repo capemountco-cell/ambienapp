@@ -950,7 +950,7 @@ async function curatedPlaylist(deviceId: string, likes: LikedTrack[], prompt: st
   const keys = likedKeys(likes);
   const likedIds = new Set(likes.map((l) => l.videoId));
   const raw = await openai(prompt, { ...input, liked: likes.slice(0, 150).map((l) => ({ title: l.title, artist: l.artist })) }, INSPIRED_SCHEMA);
-  const list = sanitizeInspired(raw, { title: "", artist: "" }, 1, 30);
+  const list = sanitizeInspired(raw, { title: "", artist: "" }, 1, 40);
   list.songs = list.songs.filter((s) => !isLiked(s, keys));
   const checked = await verifyPlaylist(list);
   // Apple's names can show a liked song the AI spelled differently: drop those too.
@@ -981,7 +981,11 @@ async function curatedPlaylist(deviceId: string, likes: LikedTrack[], prompt: st
 async function playlistFromLikes(deviceId: string) {
   const likes = await likedTracks(deviceId);
   if (likes.length === 0) throw new HttpError(400, "Like a few songs first.");
-  return await curatedPlaylist(deviceId, likes, LIKES_PROMPT, {}, "From your likes", "Your Mix: ");
+  // Each auto mix picks one mood; skip the ones it picked lately so the next is a different lane.
+  const recent = await sql`select name from musie.playlists where device_id = ${deviceId} and mood = 'From your likes'
+                           order by created_at desc limit 4`;
+  const avoid = recent.map((r) => String(r.name).replace(/^Your Mix: /, ""));
+  return await curatedPlaylist(deviceId, likes, LIKES_PROMPT, avoid.length ? { avoid } : {}, "From your likes", "Your Mix: ");
 }
 
 /** "New Playlist from a Mood": songs that fit what was typed, one per artist, none the listener liked. */
