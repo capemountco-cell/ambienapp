@@ -66,9 +66,19 @@ export function ClickWheel(h: WheelHandlers) {
       onContextMenu={(e) => e.preventDefault()}
     >
       <span className="mw-label mw-top">MENU</span>
-      <span className="mw-label mw-left">⏮</span>
-      <span className="mw-label mw-right">⏭</span>
-      <span className="mw-label mw-bottom">⏯</span>
+      <svg className="mw-label mw-left" width="34" height="28" viewBox="0 0 34 28" aria-hidden="true">
+        <rect x="1" y="4" width="4" height="20" />
+        <path d="M19 4 6 14l13 10zM33 4 20 14l13 10z" />
+      </svg>
+      <svg className="mw-label mw-right" width="34" height="28" viewBox="0 0 34 28" aria-hidden="true">
+        <path d="M1 4l13 10L1 24zM15 4l13 10-13 10z" />
+        <rect x="29" y="4" width="4" height="20" />
+      </svg>
+      <svg className="mw-label mw-bottom" width="36" height="24" viewBox="0 0 36 24" aria-hidden="true">
+        <path d="M1 2l16 10L1 22z" />
+        <rect x="21" y="2" width="5" height="20" />
+        <rect x="30" y="2" width="5" height="20" />
+      </svg>
       <button className="mw-center" aria-label="Select" onClick={h.onSelect} />
     </div>
   );

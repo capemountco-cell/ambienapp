@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Heart, Loader2 } from "lucide-react";
+import { ChevronRight, Heart, Loader2, Search } from "lucide-react";
 
 import { ClickWheel } from "./ClickWheel";
 import { MIX_IDEAS, MOODS } from "./moods";
@@ -48,6 +48,7 @@ type Row = {
   art?: string | null | undefined;
   round?: boolean | undefined;
   dim?: boolean | undefined;
+  icon?: "search" | undefined;
   field?: string | undefined; // placeholder: this row is a text field
   action?: (() => void) | undefined;
 };
@@ -364,7 +365,7 @@ export function MusieApp() {
         const r: Row[] = [];
         if (current) r.push({ id: "now", title: "Now Playing", subtitle: `${current.title} · ${current.artist}`, trailing: "chevron", action: () => push({ kind: "now" }) });
         r.push(
-          { id: "search", title: "Search", trailing: "chevron", action: () => push({ kind: "search" }) },
+          { id: "search", title: "Search", icon: "search", action: () => push({ kind: "search" }) },
           { id: "playlists", title: "Playlists", trailing: "chevron", action: () => push({ kind: "playlists" }) },
           { id: "moods", title: "Mood", subtitle: "Your likes, picked for a mood", trailing: "chevron", action: () => push({ kind: "moods" }) },
           { id: "liked", title: "Liked Songs", trailing: "chevron", action: () => push({ kind: "liked" }) },
@@ -554,12 +555,37 @@ export function MusieApp() {
 
   return (
     <div className="mw-page">
-      <div className="mw-device">
+      <div className="mw-player">
         <div className="mw-screen" onWheel={onWheel}>
           <div className="mw-titlebar">
-            <span className="mw-play-ind">{yt.playing ? "▶" : current ? "❚❚" : ""}</span>
-            <span className="mw-title">{title(screen, moodLists)}</span>
-            <span className="mw-play-ind" />
+            {screen.kind === "main" && current ? (
+              <>
+                {current.art ? <img className="mw-bar-art" src={current.art} alt="" /> : <span className="mw-bar-art" />}
+                <span className="mw-title">
+                  <b>{current.title}</b> · {current.artist}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="mw-bar-art mw-bar-blank" />
+                <span className="mw-title">
+                  <b>{title(screen, moodLists)}</b>
+                </span>
+              </>
+            )}
+            <span className="mw-play-ind" aria-label={yt.playing ? "Playing" : current ? "Paused" : undefined}>
+              {current &&
+                (yt.playing ? (
+                  <svg width="12" height="14" viewBox="0 0 12 14" aria-hidden="true">
+                    <rect x="1" y="1" width="3.5" height="12" />
+                    <rect x="7.5" y="1" width="3.5" height="12" />
+                  </svg>
+                ) : (
+                  <svg width="12" height="14" viewBox="0 0 12 14" aria-hidden="true">
+                    <path d="M1 1l10 6-10 6z" />
+                  </svg>
+                ))}
+            </span>
           </div>
 
           <div className={videoVisible ? "mw-video" : "mw-video mw-video-hidden"} ref={host} />
@@ -590,8 +616,7 @@ export function MusieApp() {
 
         <ClickWheel onScroll={move} onMenu={pop} onPrev={prev} onNext={next} onPlayPause={yt.toggle} onSelect={select} />
       </div>
-      <p className="mw-hint">Drag around the wheel or use ↑ ↓ · Enter selects · Esc goes back · Space plays/pauses</p>
-    </div>
+          </div>
   );
 }
 
@@ -620,6 +645,7 @@ function RowView(p: { row: Row; index: number; selected: boolean; text: string; 
     );
   return (
     <div data-row={p.index} data-id={row.id} className={`mw-row${p.selected ? " mw-sel" : ""}${row.dim ? " mw-dim" : ""}`} onClick={p.onClick}>
+      {row.icon === "search" && <Search size={22} strokeWidth={2.2} className="mw-icon" />}
       {row.art !== undefined && <Art src={row.art} round={row.round} />}
       <div className="mw-text">
         <div className="mw-row-title">{row.title}</div>
