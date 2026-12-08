@@ -505,7 +505,10 @@ struct FriendsProvider: TimelineProvider {
         let limit = context.family == .systemMedium ? 2 : 1
         Task {
             let cards = await WidgetData.friends(limit: limit)
-            completion(Timeline(entries: [FriendsEntry(date: Date(), friends: cards)], policy: .after(Date().addingTimeInterval(15 * 60))))
+            // One entry a minute, so "19 min ago" moves on without showing seconds.
+            let start = Date()
+            let entries = (0..<15).map { FriendsEntry(date: start.addingTimeInterval(Double($0) * 60), friends: cards) }
+            completion(Timeline(entries: entries, policy: .after(start.addingTimeInterval(15 * 60))))
         }
     }
 }
@@ -526,7 +529,7 @@ struct FriendsWidgetView: View {
                     NoFriends(dark: scheme == .dark)
                 } else {
                     ForEach(entry.friends) { card in
-                        linked(card) { FriendTile(card: card, dark: scheme == .dark) }
+                        linked(card) { FriendTile(card: card, dark: scheme == .dark, now: entry.date) }
                         if card.id != entry.friends.last?.id {
                             Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 1).padding(.vertical, 14)
                         }
@@ -537,7 +540,7 @@ struct FriendsWidgetView: View {
         default:
             Group {
                 if let card = entry.friends.first {
-                    FriendTile(card: card, dark: scheme == .dark)
+                    FriendTile(card: card, dark: scheme == .dark, now: entry.date)
                         .widgetURL(card.friend.nowPlaying.map { MusieLink.play($0).url } ?? MusieLink.friends.url)
                 } else {
                     NoFriends(dark: scheme == .dark).widgetURL(MusieLink.friends.url)
@@ -565,6 +568,8 @@ struct FriendsWidgetView: View {
 struct FriendTile: View {
     let card: FriendCard
     let dark: Bool
+    /// The timeline entry's time, so "ago" is worked out per minute instead of ticking seconds.
+    var now = Date()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -609,13 +614,24 @@ struct FriendTile: View {
 
     private var liveColor: Color { dark ? PodStyle.live : PodStyle.liveOnLight }
 
+    /// "19 min ago", "2 hr ago", "3 days ago", "just now": whole units, never seconds.
+    static func ago(_ date: Date, now: Date) -> String {
+        let minutes = Int(now.timeIntervalSince(date) / 60)
+        if minutes < 1 { return "just now" }
+        if minutes < 60 { return "\(minutes) min ago" }
+        let hours = minutes / 60
+        if hours < 24 { return "\(hours) hr ago" }
+        let days = hours / 24
+        return days == 1 ? "1 day ago" : "\(days) days ago"
+    }
+
     @ViewBuilder
     private var status: some View {
         let idle = dark ? Color.white.opacity(0.6) : Color(red: 0.42, green: 0.42, blue: 0.45)
         if card.friend.live {
             Text("\(card.friend.displayName) · now").foregroundStyle(liveColor)
         } else if let date = card.friend.updatedDate, card.friend.nowPlaying != nil {
-            (Text("\(card.friend.displayName) · ") + Text(date, style: .relative) + Text(" ago")).foregroundStyle(idle)
+            Text("\(card.friend.displayName) · \(Self.ago(date, now: now))").foregroundStyle(idle)
         } else {
             Text(card.friend.displayName).foregroundStyle(idle)
         }
