@@ -8,7 +8,11 @@ import WidgetKit
 // writes what's playing there, and the widgets read it.
 
 enum MusieShared {
-    static let appGroup = "group.app.musie.player"
+    /// The App Group the app and widgets share. Sideloading tools re-sign the app with their own
+    /// team and often rename the group (AltStore adds the team id, for one), so the name is read
+    /// from the provisioning profile installed with this bundle; the built-in name is the fallback.
+    static let appGroup: String = installedAppGroup() ?? defaultAppGroup
+    static let defaultAppGroup = "group.app.musie.player"
     static let nowPlayingKind = "MusieNowPlaying"
     static let friendsKind = "MusieFriends"
     static let defaultBaseURL = URL(string: "https://qxicmbqqyedtggaowvrr.supabase.co/functions/v1/musie-api")!
@@ -34,6 +38,27 @@ enum MusieShared {
 
     static func fileURL(_ name: String) -> URL? {
         container?.appendingPathComponent(name)
+    }
+
+    /// The App Group named in this bundle's embedded.mobileprovision (the app's, or the widget
+    /// extension's own), preferring one with "musie" in it. Nil when there is no profile.
+    static func installedAppGroup(bundle: Bundle = .main) -> String? {
+        guard let url = bundle.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return appGroup(inProvisioningProfile: data)
+    }
+
+    /// A provisioning profile is a signed envelope around a plain XML plist; the groups sit under
+    /// Entitlements › com.apple.security.application-groups.
+    static func appGroup(inProvisioningProfile data: Data) -> String? {
+        guard let start = data.range(of: Data("<?xml".utf8)),
+              let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex) else { return nil }
+        let xml = data.subdata(in: start.lowerBound..<end.upperBound)
+        guard let plist = try? PropertyListSerialization.propertyList(from: xml, format: nil) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any],
+              let groups = entitlements["com.apple.security.application-groups"] as? [String] else { return nil }
+        let real = groups.filter { !$0.contains("*") }
+        return real.first { $0.lowercased().contains("musie") } ?? real.first
     }
 }
 

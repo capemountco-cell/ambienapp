@@ -711,6 +711,11 @@ final class AppModel: ObservableObject {
                 Row(id: "server", title: "Server", subtitle: health?.summary ?? "Checking…", trailing: .text("Refresh")) { [weak self] in
                     _ = Task { await self?.refreshHealth() }
                 },
+                // Shows whether the sideloading app kept the App Group the widgets read from.
+                Row(id: "widgets", title: "Widgets",
+                    subtitle: MusieShared.container != nil
+                        ? "Sharing with widgets · \(MusieShared.appGroup)"
+                        : "Not shared: the installer dropped the App Group (\(MusieShared.appGroup))"),
                 Row(id: "clear", title: "Clear Recent Searches") { [weak self] in
                     guard let self else { return }
                     self.local.recentSearches = []
