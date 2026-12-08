@@ -1,23 +1,27 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 
-// The home route ships no og:image, so serve-time hosting can inject the
-// project's social preview (explicit og:image or latest screenshot).
+import { MusieApp } from "@/musie/MusieApp";
+
 export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: "Musie — music for every mood" },
+      {
+        name: "description",
+        content:
+          "A click-wheel music player: search songs, play mood playlists and see what friends are listening to.",
+      },
+      { property: "og:title", content: "Musie" },
+      { property: "og:description", content: "A click-wheel music player for every mood." },
+    ],
+  }),
   component: Index,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
 function Index() {
-  return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
-    </div>
-  );
+  // The player needs the browser (YouTube, localStorage), so render it after hydration.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  return mounted ? <MusieApp /> : <div style={{ minHeight: "100dvh", background: "#dcd8d1" }} />;
 }
