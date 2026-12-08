@@ -1031,24 +1031,27 @@ export const PICKS_SCHEMA = {
   },
 };
 
-export const LIKES_PROMPT = `You are a music curator. You get the songs a listener liked. Build them a playlist of NEW songs they will love: real, released songs that are NOT on their liked list.
+export const LIKES_PROMPT = `You are a music curator. You get the songs a listener liked. Build them a playlist of NEW songs for ONE mood they clearly love: real, released songs that are NOT on their liked list.
 
-First write the brief: one sentence on the sound you are going for, drawn from what their likes have in common (genres, eras, languages, energy).
-Then pick 30 songs:
+First choose the mood. Likes are often a mix of very different things (club, gospel, rock, slow R&B). Do NOT blend them. Find the single strongest mood a large group of their likes share, such as "late-night R&B", "Latin party" or "chill acoustic", and build only that. If "avoid" lists moods, choose a different one.
+Write the brief: one sentence naming that mood and its sound (tempo, energy, genres).
+Then pick 40 songs:
+- Every song fits that one mood: same energy and feel from first to last. A song that would break the mood is left out, however close it is to their taste.
 - Never a song from the liked list, and never another version of one (live, remix, sped up, acoustic).
 - Real, released studio songs with their official title and main credited artist as streaming services list them. Never invent a song.
-- Exactly one song per artist. Mostly artists the listener hasn't liked yet who sound like their likes, plus a few lesser-known songs by artists they already like.
-- Match the mix of their likes: if they like Latin and R&B, the playlist is Latin and R&B in about the same share.
-- Order them so the playlist flows, the closest fits first.
-Also give the playlist a short, evocative name (2-4 words, no quotes).`;
+- Exactly one song per artist. Mostly artists the listener hasn't liked yet, plus a few lesser-known songs by artists they already like.
+- Order them so the playlist flows, the strongest fits first.
+Also give the playlist a short, evocative name for that mood (2-4 words, no quotes).`;
 
-export const TYPED_MOOD_PROMPT = `You are a music curator. A listener typed a mood, scene or vibe. You also get the songs they liked. Build them a playlist of NEW songs that fits the mood perfectly AND their taste, so they discover music they will love.
+export const TYPED_MOOD_PROMPT = `You are a music curator. A listener typed a mood, scene or vibe. You also get the songs they liked. Build them a playlist of NEW songs for exactly that mood.
 
-First write the brief: one sentence on the sound you are going for: the mood, as heard through what their likes have in common (genres, languages, eras, energy). If they like Latin and R&B, a club playlist is Latin and R&B club songs in about that share. With no likes, pick the strongest fits for the mood.
-Then pick 30 songs:
-- Exactly one song per artist: 30 different artists. Never two songs by the same artist, including features.
+The mood comes first. Every song must clearly fit it: its tempo, energy and feel. Their likes only decide WHICH fitting songs you pick (genres, languages, eras they enjoy); they never pull in a song that doesn't fit. For "dancing at the club", every song is an upbeat club track, never a slow jam, even if they like slow jams. If their likes have no songs near the mood, ignore their likes and pick the strongest fits for the mood.
+First write the brief: one sentence on the sound: the mood's tempo and energy, in the genres of their likes that fit it.
+Then pick 40 songs:
+- Every song fits the mood. When unsure, leave it out.
+- Exactly one song per artist: 40 different artists. Never two songs by the same artist, including features.
 - Real, released studio songs with their official title and main credited artist as streaming services list them. Never invent a song.
-- Every song must fit the mood. Mostly artists the listener hasn't liked yet who sound like their likes, plus a few lesser-known songs by artists they already like.
+- Mostly artists the listener hasn't liked yet, plus a few lesser-known songs by artists they already like.
 - Never a song from the liked list, and never another version of one (live, remix, sped up, acoustic).
 - Order them so the playlist flows, the strongest fits first.
 Also give the playlist a short, evocative name (2-4 words, no quotes).`;
