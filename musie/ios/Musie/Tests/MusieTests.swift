@@ -417,10 +417,15 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(rows.map(\.id), ["field", "song-aaaaaaaaaaa", "song-bbbbbbbbbbb"])
         XCTAssertEqual(rows[1].trailing, .chevron, "Scores stay internal; order is the ranking")
 
-        model.submitText() // Return plays the top match
+        model.submitText() // Return lists the songs, the first highlighted; nothing plays yet
+        XCTAssertEqual(model.screen, .search)
+        XCTAssertNil(model.player.current, "Return never auto-plays a song")
+        XCTAssertEqual(model.rows(for: .search)[model.selection].id, "song-aaaaaaaaaaa")
+        XCTAssertEqual(model.local.recentSearches.first, "billie")
+
+        model.select() // the centre button plays the highlighted song
         XCTAssertEqual(model.screen, .nowPlaying)
         XCTAssertEqual(model.player.current?.id, "aaaaaaaaaaa")
-        XCTAssertEqual(model.local.recentSearches.first, "billie")
     }
 
     func testTitleBarJumpsBackToNowPlaying() {

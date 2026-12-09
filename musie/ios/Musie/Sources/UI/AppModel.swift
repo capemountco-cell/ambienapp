@@ -458,12 +458,9 @@ final class AppModel: ObservableObject {
         guard query.count >= 2 || (screen == .friendName && !query.isEmpty) else { return }
         switch screen {
         case .search:
+            // Return lists the songs and highlights the first; nothing plays until one is picked.
             if let live, live.query == query, !live.picks.isEmpty {
-                if AlbumMatch.isArtistSearch(query, picks: live.picks) {
-                    showArtistSongs(live)
-                } else {
-                    playSong(in: live, at: 0)
-                }
+                showSongs(live)
             } else {
                 runSearch(query)
             }
@@ -847,8 +844,8 @@ final class AppModel: ObservableObject {
         if screen != .nowPlaying { push(.nowPlaying) }
     }
 
-    /// Return key with no live results yet: find the song and play the best match straight away, or
-    /// list the songs when the search is an artist's name.
+    /// Return key with no live results yet: find the songs and list them, first one highlighted.
+    /// Nothing plays until one is picked, so an artist's name never jumps straight into a song.
     func runSearch(_ query: String) {
         liveTask?.cancel()
         perform("Finding “\(query)”…") { [self] in
@@ -858,10 +855,8 @@ final class AppModel: ObservableObject {
             keepFilling(result)
             if result.picks.isEmpty {
                 toast = "No matching songs. Try other words."
-            } else if AlbumMatch.isArtistSearch(query, picks: result.picks) {
-                showArtistSongs(result)
             } else {
-                playSong(in: result, at: 0)
+                showSongs(result)
             }
         }
     }
@@ -909,12 +904,17 @@ final class AppModel: ObservableObject {
         clampSelection()
     }
 
-    func showArtistSongs(_ result: SearchResponse) {
+    /// Search results stay on screen to choose from, the first song highlighted.
+    func showSongs(_ result: SearchResponse) {
         textFocused = false
         local.remember(search: result.query)
         local.lastResults = result
         persist()
-        if let last = selections.indices.last, rows(for: screen).count > 1 { selections[last] = 1 }
+        // Highlight the first song, past any suggested searches above it.
+        let list = rows(for: screen)
+        if let last = selections.indices.last, let first = list.firstIndex(where: { $0.id.hasPrefix("song-") }) {
+            selections[last] = first
+        }
     }
 
     /// Plays one song from search results; the rest follow by relevance.
