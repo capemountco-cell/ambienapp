@@ -768,11 +768,12 @@ async function inspired(deviceId: string, seed: { title: string; artist: string 
  * lacks), which also gives each its cover and clean name. Songs Apple doesn't know may be made up,
  * so they're dropped when enough checked songs remain.
  */
-async function verifyPlaylist(playlist: InspiredPlaylist): Promise<InspiredPlaylist> {
+async function verifyPlaylist(playlist: InspiredPlaylist, max = 15, enough = 8): Promise<InspiredPlaylist> {
   // Each song is checked against Apple's catalog (the US one, then Mexico's for Latin music it
   // lacks), which also gives its cover. Songs Apple doesn't know may be made up, so they're dropped
-  // when enough checked songs remain.
-  const verified = await mapLimited(playlist.songs, 4, async (song) => {
+  // when enough checked songs remain. Songs go in batches, in order, and checking stops once `max`
+  // have passed: the rest would be thrown away, and each check costs Apple lookups.
+  const check = async (song: InspiredPlaylist["songs"][number]) => {
     const term = `${song.artist} ${song.title}`;
     // Artist and title first; then the title alone (an artist's big hits can crowd a song out of
     // the first answer); then Mexico's catalog.
@@ -785,8 +786,13 @@ async function verifyPlaylist(playlist: InspiredPlaylist): Promise<InspiredPlayl
     song.album = cleanText(match.collectionName, 100) || null;
     song.artworkUrl = bigArtwork(match.artworkUrl100);
     return true;
-  });
-  playlist.songs = keepVerified(playlist.songs, verified);
+  };
+  const verified: boolean[] = [];
+  for (let i = 0; i < playlist.songs.length; i += 8) {
+    verified.push(...await mapLimited(playlist.songs.slice(i, i + 8), 6, check));
+    if (verified.filter(Boolean).length >= max) break;
+  }
+  playlist.songs = keepVerified(playlist.songs.slice(0, verified.length), verified, max, enough);
   return playlist;
 }
 
@@ -950,14 +956,14 @@ async function curatedPlaylist(deviceId: string, likes: LikedTrack[], prompt: st
   const keys = likedKeys(likes);
   const likedIds = new Set(likes.map((l) => l.videoId));
   const raw = await openai(prompt, { ...input, liked: likes.slice(0, 150).map((l) => ({ title: l.title, artist: l.artist })) }, INSPIRED_SCHEMA);
-  const list = sanitizeInspired(raw, { title: "", artist: "" }, 1, 40);
+  const list = sanitizeInspired(raw, { title: "", artist: "" }, 1, 30);
   list.songs = list.songs.filter((s) => !isLiked(s, keys));
-  const checked = await verifyPlaylist(list);
+  const checked = await verifyPlaylist(list, 24);
   // Apple's names can show a liked song the AI spelled differently: drop those too.
   // Original studio versions only: no remixes, radio mixes, live takes or edits.
   const VERSIONED = /[\(\[-][^\)\]]*\b(remix|mix|live|edit|version|sped up|slowed|acoustic|remaster(ed)?)\b/i;
-  const songs = checked.songs.filter((s) => !isLiked(s, keys) && !VERSIONED.test(s.title)).slice(0, 22);
-  const found = await mapLimited(songs, 6, (s) => resolveSong(s).catch(() => null));
+  const songs = checked.songs.filter((s) => !isLiked(s, keys) && !VERSIONED.test(s.title)).slice(0, 24);
+  const found = await mapLimited(songs, 8, (s) => resolveSong(s).catch(() => null));
   const seen = new Set<string>();
   const artists = new Set<string>();
   const picks: Candidate[] = [];

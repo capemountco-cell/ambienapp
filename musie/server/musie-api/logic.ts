@@ -1035,7 +1035,7 @@ export const LIKES_PROMPT = `You are a music curator. You get the songs a listen
 
 First choose the mood. Likes are often a mix of very different things (club, gospel, rock, slow R&B). Do NOT blend them. Find the single strongest mood a large group of their likes share, such as "late-night R&B", "Latin party" or "chill acoustic", and build only that. If "avoid" lists moods, choose a different one.
 Write the brief: one sentence naming that mood and its sound (tempo, energy, genres).
-Then pick 40 songs:
+Then pick 30 songs:
 - Every song fits that one mood: same energy and feel from first to last. A song that would break the mood is left out, however close it is to their taste.
 - Never a song from the liked list, and never another version of one (live, remix, sped up, acoustic).
 - Real, released studio songs with their official title and main credited artist as streaming services list them. Never invent a song.
@@ -1047,9 +1047,9 @@ export const TYPED_MOOD_PROMPT = `You are a music curator. A listener typed a mo
 
 The mood comes first. Every song must clearly fit it: its tempo, energy and feel. Their likes only decide WHICH fitting songs you pick (genres, languages, eras they enjoy); they never pull in a song that doesn't fit. For "dancing at the club", every song is an upbeat club track, never a slow jam, even if they like slow jams. If their likes have no songs near the mood, ignore their likes and pick the strongest fits for the mood.
 First write the brief: one sentence on the sound: the mood's tempo and energy, in the genres of their likes that fit it.
-Then pick 40 songs:
+Then pick 30 songs:
 - Every song fits the mood. When unsure, leave it out.
-- Exactly one song per artist: 40 different artists. Never two songs by the same artist, including features.
+- Exactly one song per artist: 30 different artists. Never two songs by the same artist, including features.
 - Real, released studio songs with their official title and main credited artist as streaming services list them. Never invent a song.
 - Mostly artists the listener hasn't liked yet, plus a few lesser-known songs by artists they already like.
 - Never a song from the liked list, and never another version of one (live, remix, sped up, acoustic).
