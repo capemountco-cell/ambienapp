@@ -39,6 +39,9 @@ import {
   moodById,
   moodTaste,
   type MoodSignal,
+  MIX_FEEDBACK,
+  skippedArtists,
+  byArtist,
   MOOD_PROMPT,
   withoutSkipped,
   channelTake,
@@ -955,20 +958,32 @@ async function curatedPlaylist(deviceId: string, likes: LikedTrack[], prompt: st
   if (!aiLimiter.allow(deviceId)) throw new HttpError(429, "That's a lot of mixing. Try again in a bit.");
   const keys = likedKeys(likes);
   const likedIds = new Set(likes.map((l) => l.videoId));
-  const raw = await openai(prompt, { ...input, liked: likes.slice(0, 150).map((l) => ({ title: l.title, artist: l.artist })) }, INSPIRED_SCHEMA);
+  // What earlier AI playlists taught: songs they got lately or reacted to never come back, and
+  // artists they keep skipping stay out.
+  const { taste, recent } = await heardInMixes(deviceId);
+  const used = likedKeys([...recent, ...taste.loved, ...taste.skipped]);
+  const noArtists = skippedArtists(taste);
+  const fresh = (s: { title: string; artist: string }) => !isLiked(s, keys) && !isLiked(s, used) && !byArtist(s, noArtists);
+  const heard = {
+    ...(taste.loved.length ? { loved: taste.loved } : {}),
+    ...(taste.skipped.length ? { skipped: taste.skipped } : {}),
+    ...(noArtists.length ? { skippedArtists: noArtists } : {}),
+    ...(recent.length ? { recent: recent.slice(0, 80) } : {}),
+  };
+  const raw = await openai(prompt, { ...input, liked: likes.slice(0, 150).map((l) => ({ title: l.title, artist: l.artist })), ...heard }, INSPIRED_SCHEMA);
   const list = sanitizeInspired(raw, { title: "", artist: "" }, 1, 30);
-  list.songs = list.songs.filter((s) => !isLiked(s, keys));
+  list.songs = list.songs.filter(fresh);
   const checked = await verifyPlaylist(list, 24);
-  // Apple's names can show a liked song the AI spelled differently: drop those too.
+  // Apple's names can show a liked or already-heard song the AI spelled differently: drop those too.
   // Original studio versions only: no remixes, radio mixes, live takes or edits.
   const VERSIONED = /[\(\[-][^\)\]]*\b(remix|mix|live|edit|version|sped up|slowed|acoustic|remaster(ed)?)\b/i;
-  const songs = checked.songs.filter((s) => !isLiked(s, keys) && !VERSIONED.test(s.title)).slice(0, 24);
+  const songs = checked.songs.filter((s) => fresh(s) && !VERSIONED.test(s.title)).slice(0, 24);
   const found = await mapLimited(songs, 8, (s) => resolveSong(s).catch(() => null));
   const seen = new Set<string>();
   const artists = new Set<string>();
   const picks: Candidate[] = [];
   found.forEach((c, i) => {
-    if (!c || likedIds.has(c.videoId) || seen.has(c.videoId) || isLiked({ title: c.title, artist: c.channel }, keys)) return;
+    if (!c || likedIds.has(c.videoId) || seen.has(c.videoId) || !fresh({ title: c.title, artist: c.channel })) return;
     const artist = leadArtistKey(songs[i].artist) || plainKey(songs[i].artist);
     if (artists.has(artist)) return;
     seen.add(c.videoId);
@@ -983,14 +998,35 @@ async function curatedPlaylist(deviceId: string, likes: LikedTrack[], prompt: st
   return await playlistDetail(deviceId, id);
 }
 
+/**
+ * What the listener did with songs from earlier AI playlists of new songs (played through, liked,
+ * skipped), and the songs those playlists held lately, by clean song and artist name.
+ */
+async function heardInMixes(deviceId: string) {
+  const [signals, items] = await Promise.all([
+    sql`select title, artist, signal from musie.mood_feedback
+        where device_id = ${deviceId} and mood = ${MIX_FEEDBACK} order by created_at desc limit 300`,
+    sql`select t.title, t.channel from musie.playlists p
+        join musie.playlist_items i on i.playlist_id = p.id
+        join musie.tracks t on t.video_id = i.video_id
+        where p.device_id = ${deviceId} and p.is_generated and p.created_at > now() - interval '60 days'
+        order by p.created_at desc, i.position limit 200`,
+  ]);
+  return {
+    taste: moodTaste(signals as unknown as MoodSignal[], 40),
+    recent: items.map((r) => likedSong(String(r.title), String(r.channel))),
+  };
+}
+
 /** "Auto Playlist from My Likes": new songs in the listener's taste, never one they liked. */
 async function playlistFromLikes(deviceId: string) {
   const likes = await likedTracks(deviceId);
   if (likes.length === 0) throw new HttpError(400, "Like a few songs first.");
   // Each auto mix picks one mood; skip the ones it picked lately so the next is a different lane.
-  const recent = await sql`select name from musie.playlists where device_id = ${deviceId} and mood = 'From your likes'
+  // Their briefs name the mood and its sound (their names are only evocative titles).
+  const recent = await sql`select name, description from musie.playlists where device_id = ${deviceId} and mood = 'From your likes'
                            order by created_at desc limit 4`;
-  const avoid = recent.map((r) => String(r.name).replace(/^Your Mix: /, ""));
+  const avoid = recent.map((r) => String(r.description || "").trim() || String(r.name).replace(/^Your Mix: /, ""));
   return await curatedPlaylist(deviceId, likes, LIKES_PROMPT, avoid.length ? { avoid } : {}, "From your likes", "Your Mix: ");
 }
 
@@ -1089,7 +1125,8 @@ async function route(req: Request): Promise<Response> {
   }
 
   if (method === "POST" && path === "/moods/feedback") {
-    const mood = moodById(body.mood);
+    // A Mood screen mood, or "mix" for a song played from an AI playlist of new songs.
+    const mood = body.mood === MIX_FEEDBACK ? { id: MIX_FEEDBACK } : moodById(body.mood);
     const title = cleanText(body.title, 120), artist = cleanText(body.artist, 80);
     const signal = ["played", "skipped", "liked"].includes(body.signal) ? String(body.signal) : null;
     if (!mood || !title || !artist || !signal) throw new HttpError(400, "Invalid feedback");

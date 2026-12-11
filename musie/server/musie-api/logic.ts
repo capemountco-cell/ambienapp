@@ -940,7 +940,7 @@ export type MoodTaste = { loved: { title: string; artist: string }[]; skipped: {
  * loved, songs they skipped (their latest word on them, and never liked) are skipped, and every
  * song is heard.
  */
-export function moodTaste(rows: MoodSignal[]): MoodTaste {
+export function moodTaste(rows: MoodSignal[], max = 15): MoodTaste {
   const songs = new Map<string, { title: string; artist: string; latest: string; liked: boolean }>();
   for (const r of rows) {
     const key = `${plainKey(r.artist)}|${plainKey(r.title)}`;
@@ -955,8 +955,8 @@ export function moodTaste(rows: MoodSignal[]): MoodTaste {
   const all = [...songs.values()];
   const pick = (s: { title: string; artist: string }) => ({ title: s.title, artist: s.artist });
   return {
-    loved: all.filter((s) => s.liked || s.latest === "played").slice(0, 15).map(pick),
-    skipped: all.filter((s) => !s.liked && s.latest === "skipped").slice(0, 15).map(pick),
+    loved: all.filter((s) => s.liked || s.latest === "played").slice(0, max).map(pick),
+    skipped: all.filter((s) => !s.liked && s.latest === "skipped").slice(0, max).map(pick),
     heard: all.slice(0, 40).map(pick),
   };
 }
@@ -965,6 +965,39 @@ export function moodTaste(rows: MoodSignal[]): MoodTaste {
 export function withoutSkipped<T extends { title: string; artist: string }>(songs: T[], skipped: { title: string; artist: string }[]): T[] {
   const no = new Set(skipped.map((s) => `${plainKey(s.artist)}|${plainKey(s.title)}`));
   return songs.filter((s) => !no.has(`${plainKey(s.artist)}|${plainKey(s.title)}`));
+}
+
+// ---------- Learning from AI playlists ----------
+
+/**
+ * The feedback bucket for songs played from AI playlists of new songs ("Your Mix", a typed mood,
+ * "Inspired by"). It lives in mood_feedback beside the Mood screen's moods, which never use this id.
+ */
+export const MIX_FEEDBACK = "mix";
+
+/**
+ * Lead artists the listener keeps skipping: at least `min` of their songs skipped, and none of
+ * their songs played through or liked. Their songs stay out of new playlists.
+ */
+export function skippedArtists(taste: MoodTaste, min = 2): string[] {
+  const key = (artist: string) => leadArtistKey(artist) || plainKey(artist);
+  const kept = new Set(taste.loved.map((s) => key(s.artist)));
+  const counts = new Map<string, { name: string; n: number }>();
+  for (const s of taste.skipped) {
+    const k = key(s.artist);
+    if (!k || kept.has(k)) continue;
+    const c = counts.get(k) ?? { name: s.artist, n: 0 };
+    c.n++;
+    counts.set(k, c);
+  }
+  return [...counts.values()].filter((c) => c.n >= min).map((c) => c.name);
+}
+
+/** True when the song is by one of these artists (by lead artist). */
+export function byArtist(song: { artist: string }, artists: string[]): boolean {
+  const key = (artist: string) => leadArtistKey(artist) || plainKey(artist);
+  const no = new Set(artists.map(key));
+  return no.has(key(song.artist));
 }
 
 export const MOOD_PROMPT = `You are a music curator who builds the perfect playlist for one mood, for one listener.
@@ -1031,9 +1064,17 @@ export const PICKS_SCHEMA = {
   },
 };
 
+/** What the AI is told about earlier AI playlists, for both kinds of playlist of new songs. */
+const HEARD_RULES = `
+You may also get what the listener did with songs from earlier AI playlists:
+- loved: songs they listened through or liked. Their strongest taste signal: favour songs like these, by those artists and their peers, when they fit the mood. Never pick these songs again.
+- skipped: songs they skipped within seconds. Never pick them, and avoid songs that sound close to them.
+- skippedArtists: artists they keep skipping. Never pick a song by them.
+- recent: songs already in their recent AI playlists. Never pick these again: every playlist brings new songs.`;
+
 export const LIKES_PROMPT = `You are a music curator. You get the songs a listener liked. Build them a playlist of NEW songs for ONE mood they clearly love: real, released songs that are NOT on their liked list.
 
-First choose the mood. Likes are often a mix of very different things (club, gospel, rock, slow R&B). Do NOT blend them. Find the single strongest mood a large group of their likes share, such as "late-night R&B", "Latin party" or "chill acoustic", and build only that. If "avoid" lists moods, choose a different one.
+First choose the mood. Likes are often a mix of very different things (club, gospel, rock, slow R&B). Do NOT blend them. Find the single strongest mood a large group of their likes share, such as "late-night R&B", "Latin party" or "chill acoustic", and build only that. If "avoid" lists the briefs of their last mixes, choose a mood clearly different from each of them.
 Write the brief: one sentence naming that mood and its sound (tempo, energy, genres).
 Then pick 30 songs:
 - Every song fits that one mood: same energy and feel from first to last. A song that would break the mood is left out, however close it is to their taste.
@@ -1041,7 +1082,8 @@ Then pick 30 songs:
 - Real, released studio songs with their official title and main credited artist as streaming services list them. Never invent a song.
 - Exactly one song per artist. Mostly artists the listener hasn't liked yet, plus a few lesser-known songs by artists they already like.
 - Order them so the playlist flows, the strongest fits first.
-Also give the playlist a short, evocative name for that mood (2-4 words, no quotes).`;
+Also give the playlist a short, evocative name for that mood (2-4 words, no quotes).
+${HEARD_RULES}`;
 
 export const TYPED_MOOD_PROMPT = `You are a music curator. A listener typed a mood, scene or vibe. You also get the songs they liked. Build them a playlist of NEW songs for exactly that mood.
 
@@ -1054,7 +1096,8 @@ Then pick 30 songs:
 - Mostly artists the listener hasn't liked yet, plus a few lesser-known songs by artists they already like.
 - Never a song from the liked list, and never another version of one (live, remix, sped up, acoustic).
 - Order them so the playlist flows, the strongest fits first.
-Also give the playlist a short, evocative name (2-4 words, no quotes).`;
+Also give the playlist a short, evocative name (2-4 words, no quotes).
+${HEARD_RULES}`;
 
 /** Songs the listener liked, by song and lead artist, to keep them out of a "new songs" playlist. */
 export function likedKeys(likes: { title: string; artist: string }[]): Set<string> {

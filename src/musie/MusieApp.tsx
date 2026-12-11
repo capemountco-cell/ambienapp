@@ -428,7 +428,8 @@ export function MusieApp() {
       }
       case "playlist": {
         const p = screen.p;
-        const items = p.items.map(fromPick);
+        // Songs of an AI playlist teach the next ones ("mix" feedback): plays, skips and likes.
+        const items = p.items.map((x) => (p.isGenerated ? { ...fromPick(x), mood: "mix" } : fromPick(x)));
         return [
           { id: "playall", title: "Play All", subtitle: p.description || undefined, trailing: "chevron", action: () => play(items, 0) },
           ...songRows(items, "pl"),
