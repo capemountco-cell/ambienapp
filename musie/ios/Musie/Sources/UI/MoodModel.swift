@@ -268,6 +268,16 @@ final class MoodModel: ObservableObject {
         send(signal, for: t.videoId)
     }
 
+    /// A song from an AI playlist of new songs ("Your Mix", a typed mood, "Inspired by"): its play,
+    /// skip or like teaches the next such playlist (musie-api's "mix" feedback). Call before it plays.
+    func learn(from pick: Pick, title: String, artist: String) {
+        guard moodSongs[pick.id] == nil else { return }
+        moodSongs[pick.id] = (Self.mixFeedback, InspiredSong(title: title, artist: artist, year: nil, album: nil, artworkUrl: nil))
+    }
+
+    /// The feedback bucket for AI playlists of new songs (musie-api's MIX_FEEDBACK).
+    static let mixFeedback = "mix"
+
     /// The listener liked a song: if it came from a mood, that mood learns it.
     func liked(_ pick: Pick) {
         guard moodSongs[pick.id] != nil else { return }

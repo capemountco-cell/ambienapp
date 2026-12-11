@@ -221,8 +221,11 @@ final class AppModel: ObservableObject {
         let player = PlayerController(api: api, settings: settings)
         self.player = player
         self.widgetSync = WidgetSync(player: player, api: api)
-        self.inspired = InspiredModel(api: api, player: player, cache: InspiredCache(url: store.inspiredCacheURL))
-        self.moods = MoodModel(api: api, player: player)
+        let inspired = InspiredModel(api: api, player: player, cache: InspiredCache(url: store.inspiredCacheURL))
+        self.inspired = inspired
+        let moods = MoodModel(api: api, player: player)
+        self.moods = moods
+        inspired.onQueued = { [weak moods] pick, song in moods?.learn(from: pick, title: song.title, artist: song.artist) }
         local = store.load()
         playlists = local.playlists
         player.onQueueChange = { [weak self] queue in
@@ -1153,6 +1156,10 @@ final class AppModel: ObservableObject {
         guard !p.items.isEmpty else {
             toast = "“\(p.name)” has no songs"
             return
+        }
+        // Plays, skips and likes in an AI playlist teach the next one.
+        if p.isGenerated {
+            for pick in p.items { moods.learn(from: pick, title: pick.track.title, artist: pick.track.channel) }
         }
         play(p.items, at: 0, mode: .sequential, query: nil, playlist: p.name)
     }

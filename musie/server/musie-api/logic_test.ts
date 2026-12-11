@@ -39,6 +39,8 @@ import {
   moodById,
   moodTaste,
   withoutSkipped,
+  skippedArtists,
+  byArtist,
   fallbackSongs,
   leadArtistKey,
   likedSong,
@@ -543,4 +545,27 @@ Deno.test("auto mix leaves out every liked song, any take of it", () => {
   assertEquals(isLiked({ title: "Sin Pijama (Remix)", artist: "Becky G" }, keys), true);
   assertEquals(isLiked({ title: "Too Good at Goodbyes", artist: "Sam Smith" }, keys), false);
   assertEquals(isLiked({ title: "Mayores", artist: "Becky G" }, keys), false);
+});
+
+Deno.test("moodTaste keeps up to max songs of each kind", () => {
+  const rows = Array.from({ length: 30 }, (_, i) => ({ title: `S${i}`, artist: `A${i}`, signal: "skipped" }));
+  assertEquals(moodTaste(rows).skipped.length, 15);
+  assertEquals(moodTaste(rows, 25).skipped.length, 25);
+});
+
+Deno.test("skippedArtists: two skips and nothing kept, by lead artist", () => {
+  const t = moodTaste([
+    { title: "One", artist: "Drake", signal: "skipped" },
+    { title: "Two", artist: "Drake feat. Future", signal: "skipped" },
+    { title: "Three", artist: "SZA", signal: "skipped" },
+    { title: "Four", artist: "SZA", signal: "skipped" },
+    { title: "Five", artist: "SZA", signal: "played" },
+    { title: "Six", artist: "Joji", signal: "skipped" },
+  ]);
+  assertEquals(skippedArtists(t), ["Drake"]);
+});
+
+Deno.test("byArtist matches by lead artist", () => {
+  assert(byArtist({ artist: "Drake & 21 Savage" }, ["drake"]));
+  assert(!byArtist({ artist: "Drakeo the Ruler" }, ["Drake"]));
 });

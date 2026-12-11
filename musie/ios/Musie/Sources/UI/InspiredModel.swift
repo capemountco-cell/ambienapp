@@ -36,6 +36,8 @@ final class InspiredModel: ObservableObject {
     private var lastQueued = -1
     private var current: (pick: Pick?, album: AlbumInfo?) = (nil, nil)
     private var bag: Set<AnyCancellable> = []
+    /// Called for each song queued, before it plays, with the video found and the song it is.
+    var onQueued: (@MainActor (Pick, InspiredSong) -> Void)?
 
     init(api: MusieAPI, player: PlayerController, cache: InspiredCache) {
         self.api = api
@@ -194,6 +196,7 @@ final class InspiredModel: ObservableObject {
                 unavailable.insert(i)
             } else if let pick = picks.next() {
                 indexOfVideo[pick.id] = i
+                onQueued?(pick, song)
                 out.append(pick)
             }
         }
